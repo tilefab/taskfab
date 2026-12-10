@@ -16,6 +16,9 @@ taskfab-core.workspace = true
 taskfab-mirror = { workspace = true, optional = true }
 taskfab-server = { workspace = true, optional = true }
 
+[dev-dependencies]
+serde_json.workspace = true
+
 [features]
 default = ["sqlite"]
 # Makes `SqliteStore` available; the default store stays the in-memory one.
