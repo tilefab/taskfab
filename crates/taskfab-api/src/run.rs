@@ -293,6 +293,40 @@ pub struct Run {
 }
 
 impl Run {
+    /// A new run, `Queued` since `created`, before its first attempt.
+    pub fn queued(
+        id: RunId,
+        task: TaskName,
+        params: serde_json::Value,
+        actor: impl Into<String>,
+        origin: Origin,
+        priority: Priority,
+        created: Timestamp,
+    ) -> Self {
+        Self {
+            id,
+            task,
+            params,
+            actor: actor.into(),
+            origin,
+            priority,
+            state: RunState::Queued,
+            created,
+            started: None,
+            finished: None,
+            queued_at: created,
+            not_before: None,
+            after: None,
+            attempt: 0,
+            consumed_attempts: 0,
+            attempts: Vec::new(),
+            output: None,
+            progress: None,
+            cancellation: None,
+            error: None,
+        }
+    }
+
     /// The light form of the run.
     pub fn summary(&self) -> RunSummary {
         let error = match (&self.cancellation, &self.error) {

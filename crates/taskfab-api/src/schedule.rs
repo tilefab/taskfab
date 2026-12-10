@@ -223,6 +223,46 @@ pub struct ScheduleSummary {
 }
 
 impl ScheduleSummary {
+    /// A new schedule, `Active` (or `Paused` when not enabled), without fires yet.
+    #[allow(clippy::too_many_arguments, reason = "the fields of a schedule")]
+    pub fn new(
+        id: ScheduleId,
+        name: Option<ScheduleName>,
+        kind: ScheduleKind,
+        task: TaskName,
+        trigger: Trigger,
+        misfire: MisfirePolicy,
+        overlap: OverlapPolicy,
+        jitter: Option<Duration>,
+        enabled: bool,
+        created: Timestamp,
+        created_by: impl Into<String>,
+    ) -> Self {
+        let created_by = created_by.into();
+        Self {
+            id,
+            name,
+            kind,
+            task,
+            trigger,
+            misfire,
+            overlap,
+            jitter,
+            enabled,
+            state: if enabled {
+                ScheduleState::Active
+            } else {
+                ScheduleState::Paused
+            },
+            last_fire: None,
+            next_fires: Vec::new(),
+            created,
+            updated: created,
+            updated_by: created_by.clone(),
+            created_by,
+        }
+    }
+
     /// The way to designate this schedule: its name if it has one, its id otherwise.
     pub fn reference(&self) -> crate::ScheduleRef {
         match &self.name {
@@ -241,6 +281,13 @@ pub struct Schedule {
     pub summary: ScheduleSummary,
     /// Its parameters, secrets masked.
     pub params: serde_json::Value,
+}
+
+impl Schedule {
+    /// A full record.
+    pub fn new(summary: ScheduleSummary, params: serde_json::Value) -> Self {
+        Self { summary, params }
+    }
 }
 
 /// A new schedule, for `create_schedule` and for code schedules.
