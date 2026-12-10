@@ -39,7 +39,7 @@ impl LocalApi {
 
     async fn find_run(&self, run: RunId) -> ApiResult<Run> {
         if let Some(entry) = self.0.lock().runs.get(&run) {
-            return Ok(mask_run(&entry.run, entry.task.as_deref()));
+            return Ok(mask_run(entry.visible(), entry.task.as_deref()));
         }
         match self.0.store.get_run(run).await {
             Ok(Some(r)) => {
@@ -120,7 +120,7 @@ impl EngineApi for LocalApi {
         let st = self.0.lock();
         for item in &mut items {
             if let Some(entry) = st.runs.get(&item.id) {
-                *item = entry.run.summary();
+                *item = entry.visible().summary();
             }
         }
         Ok(Page::new(items, next))
@@ -247,7 +247,7 @@ impl EngineApi for LocalApi {
         self.check_read()?;
         let n = finished_runs.min(self.0.config.snapshot_finished_max) as usize;
         let st = self.0.lock();
-        let mut active: Vec<RunSummary> = st.runs.values().map(|e| e.run.summary()).collect();
+        let mut active: Vec<RunSummary> = st.runs.values().map(|e| e.visible().summary()).collect();
         active.sort_by_key(|r| r.id);
         let mut schedules: Vec<ScheduleSummary> = st
             .schedules

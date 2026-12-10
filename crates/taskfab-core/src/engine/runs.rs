@@ -51,6 +51,37 @@ pub(crate) fn new_run(
     run
 }
 
+/// The event of a run's transition.
+pub(crate) fn run_payload(run: &Run, retry_at: Option<Timestamp>, now: Timestamp) -> EventPayload {
+    let summary = run.summary();
+    match run.state {
+        RunState::Queued => EventPayload::RunQueued { run: summary },
+        RunState::Running => EventPayload::RunStarted {
+            attempt: run.attempt,
+            run: summary,
+        },
+        RunState::Retrying => EventPayload::RunRetrying {
+            attempt: run.attempt,
+            at: retry_at.unwrap_or(now),
+            error: text::truncate_utf8(
+                run.attempts
+                    .last()
+                    .and_then(|a| a.error.as_deref())
+                    .unwrap_or(""),
+                limits::SHORT_TEXT_BYTES,
+            )
+            .to_owned(),
+            run: summary,
+        },
+        _ => EventPayload::RunFinished {
+            state: run.state,
+            output_summary: summary.output_summary.clone(),
+            error: summary.error.clone(),
+            run: summary,
+        },
+    }
+}
+
 impl Inner {
     /// Applies a stored run to the published state and publishes its transition.
     pub(crate) fn publish_run(&self, st: &mut State, mut run: Run, retry_at: Option<Timestamp>) {
@@ -69,52 +100,9 @@ impl Inner {
         {
             run.progress = entry.run.progress.clone();
         }
-        let summary = run.summary();
-        let payload = match run.state {
-            RunState::Queued => EventPayload::RunQueued {
-                run: summary.clone(),
-            },
-            RunState::Running => EventPayload::RunStarted {
-                attempt: run.attempt,
-                run: summary.clone(),
-            },
-            RunState::Retrying => EventPayload::RunRetrying {
-                attempt: run.attempt,
-                at: retry_at.unwrap_or(now),
-                error: text::truncate_utf8(
-                    run.attempts
-                        .last()
-                        .and_then(|a| a.error.as_deref())
-                        .unwrap_or(""),
-                    limits::SHORT_TEXT_BYTES,
-                )
-                .to_owned(),
-                run: summary.clone(),
-            },
-            _ => EventPayload::RunFinished {
-                state: run.state,
-                output_summary: summary.output_summary.clone(),
-                error: summary.error.clone(),
-                run: summary.clone(),
-            },
-        };
+        let payload = run_payload(&run, retry_at, now);
         if run.state.is_terminal() {
-            let entry = st.runs.remove(&run.id);
-            st.recent.push_front(summary);
-            st.recent.truncate(RECENT);
-            if let Some(waiters) = st.waiters.remove(&run.id) {
-                let task = entry
-                    .as_ref()
-                    .and_then(|e| e.task.clone())
-                    .or_else(|| self.tasks.get(&run.task).cloned());
-                let masked = mask_run(&run, task.as_deref());
-                for w in waiters {
-                    let _ = w.send(Ok(masked.clone()));
-                }
-            }
-            // The entry is dropped after the event, so that the filter still finds its task.
-            st.publish(now, payload);
-            drop(entry);
+            self.publish_finished(st, run, payload, now);
             return;
         }
         match st.runs.get_mut(&run.id) {
@@ -140,6 +128,7 @@ impl Inner {
                         cancel: None,
                         key,
                         progress: ProgressState::default(),
+                        shown: None,
                     },
                 );
             }
@@ -147,14 +136,31 @@ impl Inner {
         st.publish(now, payload);
     }
 
-    /// Stores a transition, then publishes it. The caller holds the writer lock.
-    pub(crate) async fn commit(&self, mut run: Run, retry_at: Option<Timestamp>) {
-        // Progress is kept in memory only.
-        run.progress = None;
-        let stored = run.clone();
-        self.store_retry(|| self.store.record(stored.clone())).await;
-        let mut st = self.lock();
-        self.publish_run(&mut st, run, retry_at);
+    /// Publishes a run that reached a terminal state: it leaves the active runs, and its
+    /// waiters get it.
+    pub(crate) fn publish_finished(
+        &self,
+        st: &mut State,
+        run: Run,
+        payload: EventPayload,
+        now: Timestamp,
+    ) {
+        let entry = st.runs.remove(&run.id);
+        st.recent.push_front(run.summary());
+        st.recent.truncate(RECENT);
+        if let Some(waiters) = st.waiters.remove(&run.id) {
+            let task = entry
+                .as_ref()
+                .and_then(|e| e.task.clone())
+                .or_else(|| self.tasks.get(&run.task).cloned());
+            let masked = mask_run(&run, task.as_deref());
+            for w in waiters {
+                let _ = w.send(Ok(masked.clone()));
+            }
+        }
+        // The entry is dropped after the event, so that the filter still finds its task.
+        st.publish(now, payload);
+        drop(entry);
     }
 
     /// Validates and stores a new run.
@@ -329,6 +335,10 @@ impl Inner {
         }
         let message = message.map(|m| redact(&text::clean_text(&m, usize::MAX), &entry.secrets));
         entry.run.progress = Some(Progress::new(fraction, message, now));
+        if entry.shown.is_some() {
+            // Held with the run's transition: the last value is published with it.
+            return;
+        }
         let period = self.config.progress_period;
         let elapsed_ok = entry
             .progress
@@ -361,7 +371,7 @@ impl Inner {
             return;
         };
         entry.progress.timer = false;
-        if entry.run.state != RunState::Running {
+        if entry.run.state != RunState::Running || entry.shown.is_some() {
             return;
         }
         entry.progress.last_sent = Some(tokio::time::Instant::now());

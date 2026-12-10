@@ -6,8 +6,8 @@ use std::time::Duration;
 use jiff::Timestamp;
 use taskfab_api::secrets::{redact, redact_value};
 use taskfab_api::{
-    AttemptOutcome, AttemptRecord, Cancellation, EventPayload, OnInterrupted, Output, Run, RunId,
-    RunState, limits, reserved_actors, text,
+    AttemptOutcome, AttemptRecord, Cancellation, OnInterrupted, Output, Run, RunId, RunState,
+    limits, reserved_actors, text,
 };
 use tokio_util::sync::CancellationToken;
 use tracing::Instrument;
@@ -17,7 +17,6 @@ use crate::clock;
 use crate::engine::runs::Host;
 use crate::engine::{AttemptCtl, Cause, Inner, Phase};
 use crate::logs::{AttemptLog, SINK_FIELD};
-use crate::store::LogLine;
 use crate::task::{RunContext, TaskError, TaskKind};
 
 /// The prefix of the error a typed handler returns for a result that does not serialize.
@@ -134,9 +133,8 @@ impl Inner {
                 }
             }
         }
-        if !changes.is_empty() && self.lock().store_down.is_some() {
-            // Not written during an outage: tried again once the store is back.
-            soonest(clock::add(now, Duration::from_secs(1)));
+        if !changes.is_empty() && !self.lock().may_write(&self.config.outage) {
+            // The outage journal is full: tried again once the store is back.
             changes.clear();
         }
         for (run, _) in changes {
@@ -144,9 +142,11 @@ impl Inner {
         }
 
         // Start what can start, in order.
-        let phase = self.lock().phase;
-        if phase != Phase::Running || self.lock().store_down.is_some() {
-            return next;
+        {
+            let st = self.lock();
+            if st.phase != Phase::Running || !st.may_write(&self.config.outage) {
+                return next;
+            }
         }
         let mut candidates: Vec<(taskfab_api::Priority, Timestamp, RunId)> = Vec::new();
         {
@@ -163,7 +163,10 @@ impl Inner {
                     continue;
                 }
                 if let Some(after) = run.after
-                    && st.runs.contains_key(&after)
+                    && st
+                        .runs
+                        .get(&after)
+                        .is_some_and(|e| !e.run.state.is_terminal())
                 {
                     continue;
                 }
@@ -359,33 +362,6 @@ impl Inner {
                 inner.wake_dispatcher.notify_one();
                 inner.wake_drain.notify_one();
             });
-        }
-    }
-
-    /// Writes log lines, then publishes them.
-    pub(crate) async fn write_logs(&self, run: RunId, records: Vec<taskfab_api::LogRecord>) {
-        if records.is_empty() {
-            return;
-        }
-        let lines: Vec<LogLine> = records
-            .iter()
-            .map(|r| LogLine {
-                run,
-                record: r.clone(),
-            })
-            .collect();
-        self.store_retry(|| self.store.append_logs(lines.clone()))
-            .await;
-        let now = self.now();
-        let mut st = self.lock();
-        for record in records {
-            st.publish(
-                now,
-                EventPayload::RunLog {
-                    run_id: run,
-                    record,
-                },
-            );
         }
     }
 

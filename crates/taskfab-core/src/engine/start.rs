@@ -284,6 +284,13 @@ impl Inner {
                 self.commit(run, None).await;
             }
         }
+        // What an outage still holds is written if the store is back, and lost otherwise.
+        if self.lock().store_down.is_some() && !self.write_held().await {
+            tracing::warn!(
+                target: "taskfab",
+                "the engine stops during a store outage: unwritten transitions and log lines are lost"
+            );
+        }
         let _ = self.store.flush().await;
         let mut st = self.lock();
         st.phase = Phase::Stopped;

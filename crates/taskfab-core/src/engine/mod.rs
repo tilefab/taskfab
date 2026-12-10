@@ -20,6 +20,7 @@ use crate::store::{MemoryStore, Retention, Store, StoreError};
 use crate::task::TaskSpec;
 
 mod api;
+pub(crate) mod outage;
 pub(crate) mod runs;
 pub(crate) mod schedules;
 mod start;
@@ -140,6 +141,7 @@ pub(crate) struct Config {
     pub(crate) run_page: u32,
     pub(crate) log_page_lines: u32,
     pub(crate) log_page_bytes: usize,
+    pub(crate) outage: outage::OutageLimits,
 }
 
 impl Default for Config {
@@ -184,6 +186,12 @@ impl Default for Config {
             run_page: defaults::RUN_PAGE_SIZE,
             log_page_lines: defaults::LOG_PAGE_LINES,
             log_page_bytes: defaults::LOG_PAGE_BYTES,
+            outage: outage::OutageLimits {
+                transitions: defaults::OUTAGE_JOURNAL_TRANSITIONS,
+                transition_bytes: defaults::OUTAGE_JOURNAL_BYTES,
+                log_lines: defaults::OUTAGE_LOG_LINES,
+                log_bytes: defaults::OUTAGE_LOG_BYTES,
+            },
         }
     }
 }
@@ -342,6 +350,38 @@ impl EngineBuilder {
         self
     }
 
+    /// The journal of transitions held during a store outage, in transitions and bytes
+    /// (default 10 000 and 64 MiB, at most 1 GiB). Beyond it no new attempt starts; the
+    /// final transition of a running attempt always has room.
+    pub fn outage_journal(mut self, transitions: usize, bytes: usize) -> Self {
+        if bytes > defaults::OUTAGE_BYTES_MAX {
+            self.errors.push(BuildError::InvalidSetting {
+                setting: "outage_journal".to_owned(),
+                reason: "over 1 GiB".to_owned(),
+            });
+        } else {
+            self.config.outage.transitions = transitions.max(1);
+            self.config.outage.transition_bytes = bytes;
+        }
+        self
+    }
+
+    /// The log lines held during a store outage, in lines and bytes (default 100 000 and
+    /// 64 MiB, at most 1 GiB). Beyond it lines are dropped, with one record per attempt
+    /// stating how many.
+    pub fn outage_logs(mut self, lines: usize, bytes: usize) -> Self {
+        if bytes > defaults::OUTAGE_BYTES_MAX {
+            self.errors.push(BuildError::InvalidSetting {
+                setting: "outage_logs".to_owned(),
+                reason: "over 1 GiB".to_owned(),
+            });
+        } else {
+            self.config.outage.log_lines = lines;
+            self.config.outage.log_bytes = bytes;
+        }
+        self
+    }
+
     /// The heartbeat period of subscriptions (default 15 s).
     pub fn heartbeat(mut self, period: Duration) -> Self {
         self.config.bus.heartbeat = period;
@@ -402,6 +442,8 @@ impl EngineBuilder {
                 waiting: 0,
                 waiters: HashMap::new(),
                 drain_deadline: None,
+                journal: outage::Journal::default(),
+                log_hold: outage::LogHold::default(),
             }),
             writer: tokio::sync::Mutex::new(()),
             wake_dispatcher: Notify::new(),
@@ -507,6 +549,16 @@ pub(crate) struct RunEntry {
     pub(crate) cancel: Option<taskfab_api::Cancellation>,
     pub(crate) key: Option<String>,
     pub(crate) progress: runs::ProgressState,
+    /// The published record while transitions of the run wait in the outage journal;
+    /// `run` is then its actual state.
+    pub(crate) shown: Option<Run>,
+}
+
+impl RunEntry {
+    /// The record readers see: the published one.
+    pub(crate) fn visible(&self) -> &Run {
+        self.shown.as_ref().unwrap_or(&self.run)
+    }
 }
 
 /// A schedule, as published.
@@ -536,6 +588,10 @@ pub(crate) struct State {
     pub(crate) waiting: usize,
     pub(crate) waiters: HashMap<RunId, Vec<oneshot::Sender<Result<Run, ApiError>>>>,
     pub(crate) drain_deadline: Option<Timestamp>,
+    /// Transitions not yet written, during a store outage.
+    pub(crate) journal: outage::Journal,
+    /// Log lines not yet written, during a store outage.
+    pub(crate) log_hold: outage::LogHold,
 }
 
 impl State {
@@ -628,82 +684,6 @@ impl Inner {
             caps,
             Caller::new(caller, vec!["admin".to_owned()]),
         )
-    }
-
-    /// Runs a store write, retrying a transient failure with backoff until it succeeds.
-    /// While it fails, the engine is `Degraded`.
-    pub(crate) async fn store_retry<T, F, Fut>(&self, mut op: F) -> T
-    where
-        F: FnMut() -> Fut,
-        Fut: std::future::Future<Output = Result<T, StoreError>>,
-    {
-        let mut delay = Duration::from_millis(50);
-        loop {
-            match op().await {
-                Ok(v) => {
-                    self.store_recovered();
-                    return v;
-                }
-                Err(e) => {
-                    self.store_failed(&e);
-                    tokio::time::sleep(delay).await;
-                    delay = (delay * 2).min(Duration::from_secs(5));
-                }
-            }
-        }
-    }
-
-    /// Records a store failure: the engine becomes `Degraded`.
-    pub(crate) fn store_failed(&self, e: &StoreError) {
-        let mut st = self.lock();
-        if st.store_down.is_none() {
-            st.store_down = Some(format!("store unavailable: {}", e.message));
-            if st.phase == Phase::Running {
-                let state = st.engine_state();
-                st.publish(self.now(), EventPayload::EngineState { state });
-            }
-            drop(st);
-            // Writing calls are refused during the outage: a probe ends it.
-            if let Some(inner) = self.arc() {
-                tokio::spawn(inner.probe_store());
-            }
-        }
-    }
-
-    /// Probes the store with backoff until it accepts writes again, then ends the outage.
-    /// Paced by `tokio::time`: the retry interval decides no outcome (§13.3).
-    async fn probe_store(self: Arc<Self>) {
-        let mut delay = Duration::from_millis(50);
-        loop {
-            tokio::time::sleep(delay).await;
-            {
-                let st = self.lock();
-                if st.store_down.is_none() || st.phase == Phase::Stopped {
-                    return;
-                }
-            }
-            if self.store.probe().await.is_ok() {
-                self.store_recovered();
-                return;
-            }
-            delay = (delay * 2).min(Duration::from_secs(5));
-        }
-    }
-
-    /// Records that the store works again.
-    pub(crate) fn store_recovered(&self) {
-        let mut st = self.lock();
-        if st.store_down.take().is_some() && st.phase == Phase::Running {
-            st.publish(
-                self.now(),
-                EventPayload::EngineState {
-                    state: EngineState::Running,
-                },
-            );
-            drop(st);
-            // Fires held while the store failed are due again.
-            self.wake_scheduler.notify_one();
-        }
     }
 
     /// The error of a writing call while the store fails.

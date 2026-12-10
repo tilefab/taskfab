@@ -109,4 +109,14 @@ pub mod defaults {
     pub const LOG_PAGE_LINES: u32 = 1_000;
     /// The text of a `run_logs` page.
     pub const LOG_PAGE_BYTES: usize = 1024 * 1024;
+    /// Transitions held in the journal during a store outage.
+    pub const OUTAGE_JOURNAL_TRANSITIONS: usize = 10_000;
+    /// Bytes held in the journal during a store outage.
+    pub const OUTAGE_JOURNAL_BYTES: usize = 64 * 1024 * 1024;
+    /// Log lines held during a store outage.
+    pub const OUTAGE_LOG_LINES: usize = 100_000;
+    /// Bytes of log lines held during a store outage.
+    pub const OUTAGE_LOG_BYTES: usize = 64 * 1024 * 1024;
+    /// The maximum of either byte limit of a store outage.
+    pub const OUTAGE_BYTES_MAX: usize = 1024 * 1024 * 1024;
 }
