@@ -476,9 +476,16 @@ impl OutputDir {
                 &run_id[run_id.len().saturating_sub(8)..],
                 fastrand::u64(..)
             ));
-            let mut builder = std::fs::DirBuilder::new();
+            // Private to its owner on Unix; on Windows, the temporary directory is the
+            // user's own.
             #[cfg(unix)]
-            std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
+            let builder = {
+                let mut b = std::fs::DirBuilder::new();
+                std::os::unix::fs::DirBuilderExt::mode(&mut b, 0o700);
+                b
+            };
+            #[cfg(not(unix))]
+            let builder = std::fs::DirBuilder::new();
             match builder.create(&dir) {
                 Ok(()) => return Ok(Self(dir)),
                 Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
@@ -501,32 +508,126 @@ impl Drop for OutputDir {
     }
 }
 
-/// Kills the process group when the attempt's task is dropped (aborted after its grace).
+/// The process group (Unix) or job object (Windows) of a process: a cancel signals it, and
+/// it is killed, the process and its children, when the guard drops (once the process
+/// exited, or when the attempt's task is aborted after its grace).
 struct GroupGuard {
     pid: Option<u32>,
+    #[cfg(windows)]
+    job: Option<job::Job>,
 }
 
 impl GroupGuard {
-    fn signal(&self, kill: bool) {
+    fn new(child: &tokio::process::Child) -> Self {
+        Self {
+            pid: child.id(),
+            #[cfg(windows)]
+            job: child.raw_handle().and_then(job::Job::assign),
+        }
+    }
+
+    /// Asks the processes to stop: `SIGTERM` to the group (Unix), `CTRL_BREAK` to the
+    /// process group of a console process (Windows).
+    fn terminate(&self) {
         #[cfg(unix)]
+        self.signal(rustix::process::Signal::TERM);
+        #[cfg(windows)]
+        if let Some(pid) = self.pid {
+            job::ctrl_break(pid);
+        }
+    }
+
+    #[cfg(unix)]
+    fn signal(&self, signal: rustix::process::Signal) {
         if let Some(pid) = self.pid.and_then(|p| i32::try_from(p).ok())
             && let Some(pid) = rustix::process::Pid::from_raw(pid)
         {
-            let signal = if kill {
-                rustix::process::Signal::KILL
-            } else {
-                rustix::process::Signal::TERM
-            };
             let _ = rustix::process::kill_process_group(pid, signal);
         }
-        #[cfg(not(unix))]
-        let _ = kill;
     }
 }
 
 impl Drop for GroupGuard {
     fn drop(&mut self) {
-        self.signal(true);
+        #[cfg(unix)]
+        self.signal(rustix::process::Signal::KILL);
+        #[cfg(windows)]
+        if let Some(job) = &self.job {
+            job.terminate();
+        }
+    }
+}
+
+/// The job object of a process (Windows): it holds the process and the children it
+/// starts, and kills them all when terminated or closed.
+#[cfg(windows)]
+#[allow(unsafe_code, reason = "calls to the Win32 job object API")]
+mod job {
+    use std::os::windows::io::RawHandle;
+
+    use windows_sys::Win32::Foundation::{CloseHandle, HANDLE};
+    use windows_sys::Win32::System::Console::{CTRL_BREAK_EVENT, GenerateConsoleCtrlEvent};
+    use windows_sys::Win32::System::JobObjects::{
+        AssignProcessToJobObject, CreateJobObjectW, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
+        JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JobObjectExtendedLimitInformation,
+        SetInformationJobObject, TerminateJobObject,
+    };
+
+    /// The handle of a job object, kept as an integer so that the guard is `Send`.
+    pub(super) struct Job(isize);
+
+    impl Job {
+        /// Creates a job that kills its processes when closed, and puts the process in it.
+        /// A child the process started before this call is outside the job.
+        pub(super) fn assign(process: RawHandle) -> Option<Self> {
+            // SAFETY: no security attributes and no name: both may be null.
+            let handle = unsafe { CreateJobObjectW(std::ptr::null(), std::ptr::null()) };
+            if handle.is_null() {
+                return None;
+            }
+            let job = Self(handle as isize);
+            let mut info = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
+            info.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+            let size = u32::try_from(size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>()).ok()?;
+            // SAFETY: `job` is a job handle just created; `info` is a valid structure of the
+            // class and size given, alive for the call.
+            let limited = unsafe {
+                SetInformationJobObject(
+                    job.handle(),
+                    JobObjectExtendedLimitInformation,
+                    std::ptr::from_ref(&info).cast(),
+                    size,
+                )
+            };
+            // SAFETY: `job` is a valid job handle, and `process` the handle of a running
+            // child, owned by its `Child`, which outlives the call.
+            let assigned = unsafe { AssignProcessToJobObject(job.handle(), process as HANDLE) };
+            (limited != 0 && assigned != 0).then_some(job)
+        }
+
+        fn handle(&self) -> HANDLE {
+            self.0 as HANDLE
+        }
+
+        /// Kills every process of the job.
+        pub(super) fn terminate(&self) {
+            // SAFETY: the handle is a valid job handle until `drop`.
+            unsafe { TerminateJobObject(self.handle(), 1) };
+        }
+    }
+
+    impl Drop for Job {
+        fn drop(&mut self) {
+            // SAFETY: the handle is a valid job handle, closed once, here.
+            unsafe { CloseHandle(self.handle()) };
+        }
+    }
+
+    /// Sends `CTRL_BREAK` to the process group of `pid` (a process started with
+    /// `CREATE_NEW_PROCESS_GROUP`); without effect for a process without a console.
+    pub(super) fn ctrl_break(pid: u32) {
+        // SAFETY: a plain call with two integers.
+        unsafe { GenerateConsoleCtrlEvent(CTRL_BREAK_EVENT, pid) };
     }
 }
 
@@ -622,7 +723,7 @@ pub(crate) async fn run(p: ProcessRun<'_>) -> HandlerResult {
             return HandlerResult::Err(TaskError::Permanent(format!("cannot start {name}: {e}")));
         }
     };
-    let guard = GroupGuard { pid: child.id() };
+    let guard = GroupGuard::new(&child);
     let target = format!("process:{name}");
     let stdout = child
         .stdout
@@ -636,12 +737,9 @@ pub(crate) async fn run(p: ProcessRun<'_>) -> HandlerResult {
     let status = tokio::select! {
         status = child.wait() => status,
         () = p.token.cancelled() => {
-            // Cooperative first: SIGTERM to the group; the engine aborts this task after
-            // the grace, and the guard then kills the group.
-            #[cfg(unix)]
-            guard.signal(false);
-            #[cfg(not(unix))]
-            let _ = child.start_kill();
+            // Cooperative first; the engine aborts this task after the grace, and the
+            // guard then kills the group or job.
+            guard.terminate();
             child.wait().await
         }
     };
