@@ -24,6 +24,7 @@ pub(crate) mod outage;
 pub(crate) mod runs;
 pub(crate) mod schedules;
 mod start;
+mod supervise;
 
 /// Why `EngineBuilder::build` failed.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -444,6 +445,9 @@ impl EngineBuilder {
                 drain_deadline: None,
                 journal: outage::Journal::default(),
                 log_hold: outage::LogHold::default(),
+                loops_down: Default::default(),
+                #[cfg(any(test, feature = "testing"))]
+                loop_faults: Default::default(),
             }),
             writer: tokio::sync::Mutex::new(()),
             wake_dispatcher: Notify::new(),
@@ -482,6 +486,19 @@ impl Engine {
     /// The in-process implementation of `EngineApi`, cheap to clone.
     pub fn api(&self) -> Arc<dyn EngineApi> {
         Arc::new(api::LocalApi(self.inner.clone()))
+    }
+
+    /// Test hook: makes an internal loop (`"dispatcher"`, `"scheduler"` or `"purge"`)
+    /// panic at its next turn, to test its supervision.
+    #[cfg(any(test, feature = "testing"))]
+    #[doc(hidden)]
+    pub fn fail_loop(&self, name: &str) {
+        match name {
+            "dispatcher" => self.inner.fail_loop("dispatcher"),
+            "scheduler" => self.inner.fail_loop("scheduler"),
+            "purge" => self.inner.fail_loop("purge"),
+            _ => {}
+        }
     }
 
     /// Completes once the engine is stopped.
@@ -592,6 +609,11 @@ pub(crate) struct State {
     pub(crate) journal: outage::Journal,
     /// Log lines not yet written, during a store outage.
     pub(crate) log_hold: outage::LogHold,
+    /// The internal loops that stopped and wait to restart, with why.
+    pub(crate) loops_down: std::collections::BTreeMap<&'static str, String>,
+    /// Loops a test asked to fail.
+    #[cfg(any(test, feature = "testing"))]
+    pub(crate) loop_faults: std::collections::BTreeSet<&'static str>,
 }
 
 impl State {
@@ -608,12 +630,21 @@ impl State {
     pub(crate) fn engine_state(&self) -> EngineState {
         match self.phase {
             Phase::Built | Phase::Starting => EngineState::Starting,
-            Phase::Running => match &self.store_down {
-                Some(reason) => EngineState::Degraded {
-                    reason: reason.clone(),
-                },
-                None => EngineState::Running,
-            },
+            Phase::Running => {
+                let reasons: Vec<&str> = self
+                    .store_down
+                    .iter()
+                    .map(String::as_str)
+                    .chain(self.loops_down.values().map(String::as_str))
+                    .collect();
+                if reasons.is_empty() {
+                    EngineState::Running
+                } else {
+                    EngineState::Degraded {
+                        reason: reasons.join("; "),
+                    }
+                }
+            }
             Phase::Draining => EngineState::Draining,
             Phase::Stopped => EngineState::Stopped,
         }

@@ -11,7 +11,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use jiff::Timestamp;
-use taskfab_api::{EngineState, EventPayload, LogLevel, LogRecord, Run, RunId, RunState};
+use taskfab_api::{EventPayload, LogLevel, LogRecord, Run, RunId, RunState};
 
 use super::{Inner, Phase, State};
 use crate::store::{LogLine, StoreError};
@@ -246,12 +246,9 @@ impl Inner {
     fn end_outage(&self, st: &mut State) {
         st.store_down = None;
         if st.phase == Phase::Running {
-            st.publish(
-                self.now(),
-                EventPayload::EngineState {
-                    state: EngineState::Running,
-                },
-            );
+            // `Running`, unless a stopped loop keeps the engine `Degraded`.
+            let state = st.engine_state();
+            st.publish(self.now(), EventPayload::EngineState { state });
         }
         // Fires and starts held back during the outage are due again.
         self.wake_scheduler.notify_one();

@@ -61,6 +61,7 @@ impl Inner {
         let mut stopped = self.stopped.subscribe();
         loop {
             let notified = self.wake_dispatcher.notified();
+            self.check_fault("dispatcher");
             let next = self.dispatch_once().await;
             if self.lock().phase == Phase::Stopped {
                 return;

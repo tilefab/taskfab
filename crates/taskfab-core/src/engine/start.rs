@@ -51,9 +51,9 @@ pub(crate) async fn start(inner: &Arc<Inner>) -> Result<(), StartError> {
         let state = st.engine_state();
         st.publish(inner.now(), EventPayload::EngineState { state });
     }
-    tokio::spawn(inner.clone().dispatch_loop());
-    tokio::spawn(inner.clone().scheduler_loop());
-    tokio::spawn(inner.clone().purge_loop());
+    inner.supervise("dispatcher", |inner| Box::pin(inner.dispatch_loop()));
+    inner.supervise("scheduler", |inner| Box::pin(inner.scheduler_loop()));
+    inner.supervise("purge", |inner| Box::pin(inner.purge_loop()));
     Ok(())
 }
 
@@ -320,6 +320,7 @@ impl Inner {
                 () = crate::clock::sleep_for(&self.clock, self.config.purge_every) => {}
                 _ = stopped.changed() => return,
             }
+            self.check_fault("purge");
             self.purge_now().await;
         }
     }

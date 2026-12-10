@@ -571,6 +571,7 @@ impl Inner {
         let mut last_mono = self.clock.monotonic();
         loop {
             let notified = self.wake_scheduler.notified();
+            self.check_fault("scheduler");
             let now = self.now();
             // A due fire is aimed at only when it can be made: otherwise a fire left in
             // the past would make `sleep_until` return at once, and the loop would spin.

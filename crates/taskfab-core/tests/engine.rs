@@ -1255,3 +1255,62 @@ async fn retention_purges_old_runs() {
     .await;
     drop(engine);
 }
+
+// ---------------------------------------------------------------------------------------
+// Supervision
+
+#[tokio::test]
+async fn a_stopped_loop_degrades_the_engine_and_restarts() {
+    let clock = TestClock::at_default();
+    let (engine, api) = started(builder(&clock)).await;
+    let schedule = api
+        .create_schedule(&cx(), ScheduleSpec::new(name("ok"), every(60)))
+        .await
+        .unwrap()
+        .summary
+        .id;
+    until("first fire", || async {
+        schedule_runs(&api, schedule).await.len() == 1
+    })
+    .await;
+    for (fires, loop_name) in [(2, "dispatcher"), (3, "scheduler"), (4, "purge")] {
+        let snap = api.snapshot(&cx(), 0).await.unwrap();
+        let filter = EventFilter::new().kinds([EventKind::EngineState]);
+        let mut stream = api.subscribe(&cx(), snap.cursor, filter).await.unwrap();
+        engine.fail_loop(loop_name);
+        if loop_name == "purge" {
+            // The purge loop turns once an hour.
+            clock.advance(Duration::from_secs(3600));
+        }
+        let events = collect(&mut stream, |e| {
+            matches!(
+                e.payload,
+                EventPayload::EngineState {
+                    state: EngineState::Running
+                }
+            )
+        })
+        .await;
+        let EventPayload::EngineState {
+            state: EngineState::Degraded { reason },
+        } = &events[0].payload
+        else {
+            panic!("{loop_name}: not degraded first: {events:?}");
+        };
+        assert!(reason.contains(loop_name), "{reason}");
+        assert!(matches!(
+            api.info(&cx()).await.unwrap().state,
+            EngineState::Running
+        ));
+        // The restarted loops work: runs start, and the schedule fires.
+        let run = submit(&api, "ok", json!({})).await;
+        assert_eq!(finished(&api, run).await.state, RunState::Succeeded);
+        // (After the purge's hour, the late fire was skipped: `misfire = Skip`.)
+        clock.advance(Duration::from_secs(60));
+        until(
+            &format!("fire {fires} after the {loop_name} restart"),
+            || async { schedule_runs(&api, schedule).await.len() >= fires },
+        )
+        .await;
+    }
+}
