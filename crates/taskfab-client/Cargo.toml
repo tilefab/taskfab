@@ -1,0 +1,28 @@
+[package]
+name = "taskfab-client"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+description = "A gRPC client implementing the taskfab EngineApi, with reconnection."
+
+[dependencies]
+taskfab-api.workspace = true
+taskfab-mirror.workspace = true
+taskfab-protocol.workspace = true
+async-trait.workspace = true
+fastrand.workspace = true
+hyper.workspace = true
+rustls.workspace = true
+thiserror.workspace = true
+tokio = { workspace = true, features = ["rt", "sync", "time"] }
+tokio-rustls.workspace = true
+tokio-stream.workspace = true
+tonic = { workspace = true, features = ["channel", "tls-aws-lc"] }
+tower.workspace = true
+tracing.workspace = true
+
+[lints]
+workspace = true

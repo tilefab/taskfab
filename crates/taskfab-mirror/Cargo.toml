@@ -1,0 +1,20 @@
+[package]
+name = "taskfab-mirror"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+description = "A local mirror of a taskfab engine's state over any EngineApi."
+
+[dependencies]
+taskfab-api.workspace = true
+futures-core.workspace = true
+thiserror.workspace = true
+tokio = { workspace = true, features = ["sync"] }
+tokio-stream.workspace = true
+tracing.workspace = true
+
+[lints]
+workspace = true

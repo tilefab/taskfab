@@ -1,0 +1,20 @@
+[package]
+name = "taskfab-tests"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "End-to-end tests and test helpers of taskfab (not published)."
+publish = false
+
+[dependencies]
+taskfab = { path = "../taskfab", features = ["server", "client", "mirror", "console"] }
+
+[dev-dependencies]
+proptest.workspace = true
+rcgen.workspace = true
+tokio = { workspace = true, features = ["macros", "rt-multi-thread", "test-util"] }
+
+[lints]
+workspace = true

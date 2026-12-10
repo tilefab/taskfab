@@ -1,0 +1,44 @@
+[package]
+name = "taskfab-server"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+description = "A gRPC server for any taskfab EngineApi: TLS, authentication, roles and limits."
+
+[dependencies]
+taskfab-api.workspace = true
+taskfab-protocol.workspace = true
+async-trait.workspace = true
+base64.workspace = true
+getrandom.workspace = true
+hyper.workspace = true
+rustls.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+subtle.workspace = true
+thiserror.workspace = true
+tokio = { workspace = true, features = ["net", "rt", "sync", "time"] }
+tokio-rustls.workspace = true
+tokio-stream.workspace = true
+toml.workspace = true
+tonic = { workspace = true, features = ["router", "server", "tls-connect-info"] }
+tonic-web = { workspace = true, optional = true }
+tower.workspace = true
+tower-http = { workspace = true, optional = true }
+tracing.workspace = true
+x509-parser.workspace = true
+
+[target.'cfg(unix)'.dependencies]
+rustix = { workspace = true, features = ["net"] }
+
+[features]
+default = ["web"]
+# gRPC-Web for browsers, on the same endpoint.
+web = ["dep:tonic-web", "dep:tower-http"]
+
+[lints]
+workspace = true

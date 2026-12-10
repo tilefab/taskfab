@@ -1,0 +1,21 @@
+# AI agent instructions and configurations (MCP servers, Serena project and memories)
+# and editor settings (including the identity guard): personal tooling, kept local.
+.vscode/
+.bob/
+.bobignore
+.claude/
+CLAUDE.md
+.codex/
+AGENTS.md
+.continue/
+.serena/
+.mcp.json
+
+# Localized documentation
+*-fr.md
+
+# Private construction documents are maintained locally, outside the repository.
+/specifications/
+
+# Build output
+/target/

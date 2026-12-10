@@ -1,0 +1,88 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  # Every build compiles the AWS-LC sources of `aws-lc-sys`, never a copy installed on the
+  # runner, so that the three platforms build the same thing.
+  AWS_LC_SYS_USE_SYSTEM: "0"
+
+jobs:
+  test:
+    name: Tests and clippy (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      # The toolchain of rust-toolchain.toml, installed explicitly.
+      - name: Toolchain
+        run: rustup toolchain install && rustc --version
+      # AWS-LC needs NASM on Windows x86-64.
+      - if: runner.os == 'Windows'
+        uses: ilammy/setup-nasm@v1
+      - uses: Swatinem/rust-cache@v2
+      - name: Clippy
+        run: cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
+      - name: Tests
+        run: cargo test --workspace --all-features --locked
+
+  msrv:
+    name: MSRV build (Rust 1.89)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      # rust-toolchain.toml pins a newer version: the MSRV is named explicitly, or the job
+      # would silently build with the pinned one.
+      - name: Toolchain
+        run: rustup toolchain install 1.89 --profile minimal && cargo +1.89 --version
+      - uses: Swatinem/rust-cache@v2
+      - name: Check
+        run: cargo +1.89 check --workspace --all-targets --all-features --locked
+
+  format:
+    name: Formatting
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      # The toolchain of rust-toolchain.toml, installed explicitly.
+      - name: Toolchain
+        run: rustup toolchain install && rustc --version
+      - name: rustfmt
+        run: cargo fmt --all --check
+
+  deny:
+    name: cargo deny
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: EmbarkStudios/cargo-deny-action@v2
+        with:
+          command: check
+
+  dependency-tree:
+    name: Dependency tree
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      # The toolchain of rust-toolchain.toml, installed explicitly.
+      - name: Toolchain
+        run: rustup toolchain install && rustc --version
+      - name: Network-free crates and a single crypto provider
+        run: scripts/check-dependency-tree.sh
+
+  # Added with the code they check: `buf lint` and `buf breaking` on the `.proto` files of
+  # `taskfab-protocol`, a short fuzz run, and `cargo-semver-checks` before a release.

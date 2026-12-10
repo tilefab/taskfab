@@ -1,0 +1,31 @@
+[package]
+name = "taskfab-console-bin"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+description = "The taskfab-console binary: command line, profiles and remote mode."
+
+[[bin]]
+name = "taskfab-console"
+path = "src/main.rs"
+
+[dependencies]
+taskfab-api.workspace = true
+taskfab-client = { workspace = true, optional = true }
+taskfab-console.workspace = true
+clap.workspace = true
+directories.workspace = true
+serde.workspace = true
+tokio = { workspace = true, features = ["macros", "rt-multi-thread"] }
+toml.workspace = true
+
+[features]
+default = ["remote"]
+# The connection to a remote engine, through `taskfab-client`.
+remote = ["dep:taskfab-client"]
+
+[lints]
+workspace = true

@@ -1,0 +1,19 @@
+[package]
+name = "taskfab-protocol"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+description = "The gRPC protocol of taskfab: .proto files, generated code and conversions."
+
+[dependencies]
+taskfab-api.workspace = true
+prost.workspace = true
+prost-types.workspace = true
+tonic = { workspace = true, features = ["codegen"] }
+tonic-types.workspace = true
+
+[lints]
+workspace = true

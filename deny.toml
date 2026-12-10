@@ -1,0 +1,52 @@
+# cargo deny policy of taskfab: licences, bans, advisories and sources.
+# Run: cargo deny check
+
+[graph]
+all-features = true
+
+[advisories]
+# The RustSec database; a vulnerability fails the check, an unmaintained crate too.
+unmaintained = "all"
+yanked = "deny"
+
+[licenses]
+# Licences compatible with MIT OR Apache-2.0, the licence of taskfab.
+allow = [
+    "MIT",
+    "Apache-2.0",
+    "Apache-2.0 WITH LLVM-exception",
+    "ISC",
+    "BSD-3-Clause",
+    "Unicode-3.0",
+    "Zlib",
+    # MIT without the attribution clause.
+    "MIT-0",
+]
+confidence-threshold = 0.9
+
+# MPL-2.0 is accepted for this crate only: a file-level copyleft that binds its own files,
+# used unmodified (through `directories`, in the console binary).
+[[licenses.exceptions]]
+crate = "option-ext"
+allow = ["MPL-2.0"]
+
+[licenses.private]
+# The crates of this workspace are checked through their own `license` field.
+ignore = false
+
+[bans]
+# Several versions of one crate are reported, not refused: the tree of tonic brings some.
+multiple-versions = "warn"
+wildcards = "deny"
+allow-wildcard-paths = true
+deny = [
+    # A single crypto provider is linked: aws-lc-rs, through rustls.
+    { crate = "ring", reason = "taskfab links aws-lc-rs as its only crypto provider" },
+    { crate = "openssl-sys", reason = "taskfab uses rustls, never OpenSSL" },
+    { crate = "native-tls", reason = "taskfab uses rustls, never the platform TLS" },
+]
+
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"
+allow-registry = ["https://github.com/rust-lang/crates.io-index"]

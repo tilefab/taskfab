@@ -1,0 +1,29 @@
+[package]
+name = "taskfab"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+description = "taskfab: a task engine with a scheduler, history, logs and live clients."
+
+[dependencies]
+taskfab-api.workspace = true
+taskfab-client = { workspace = true, optional = true }
+taskfab-console = { workspace = true, optional = true }
+taskfab-core.workspace = true
+taskfab-mirror = { workspace = true, optional = true }
+taskfab-server = { workspace = true, optional = true }
+
+[features]
+default = ["sqlite"]
+# Makes `SqliteStore` available; the default store stays the in-memory one.
+sqlite = ["taskfab-core/sqlite"]
+server = ["dep:taskfab-server"]
+client = ["dep:taskfab-client"]
+mirror = ["dep:taskfab-mirror"]
+console = ["dep:taskfab-console"]
+
+[lints]
+workspace = true
