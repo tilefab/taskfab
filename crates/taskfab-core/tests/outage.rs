@@ -332,3 +332,36 @@ async fn the_journal_and_hold_settings_are_bounded() {
     );
     assert!(Engine::builder().outage_logs(10, too_big).build().is_err());
 }
+
+#[tokio::test]
+async fn a_failed_insert_gives_an_error_no_run_and_no_event() {
+    let f = fixture(|b| b).await;
+    let mut stream = f.subscribe().await;
+    f.store.set_failing(true);
+    let r = f
+        .api
+        .submit(
+            &cx(),
+            &TaskName::try_from("gate").unwrap(),
+            json!({}),
+            SubmitOptions::new(),
+        )
+        .await;
+    assert_eq!(r.map_err(|e| e.code()), Err("unavailable"));
+    f.store.set_failing(false);
+    until("running again", || async {
+        f.engine_state().await == EngineState::Running
+    })
+    .await;
+    let runs = f
+        .api
+        .list_runs(&cx(), taskfab_api::RunFilter::new(), PageRequest::first())
+        .await
+        .unwrap();
+    assert!(runs.items.is_empty());
+    let events = drain(&mut stream, Duration::from_millis(30)).await;
+    assert!(
+        events.iter().all(|e| e.kind() == EventKind::EngineState),
+        "{events:?}"
+    );
+}

@@ -441,3 +441,111 @@ impl Store for MemoryStore {
         self.check_write()
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+    use taskfab_api::{AttemptRecord, Origin, Priority, RunState, TaskName};
+
+    fn time() -> Timestamp {
+        Timestamp::from_second(1_767_225_600).unwrap_or(Timestamp::UNIX_EPOCH)
+    }
+
+    /// Stores a run, with an idempotency key, then its end.
+    async fn finished_run(store: &MemoryStore, pad: usize, key: &str) -> RunId {
+        let task = TaskName::try_from("t").unwrap_or_else(|_| unreachable!());
+        let mut run = Run::queued(
+            RunId::generate(),
+            task,
+            json!({ "pad": "x".repeat(pad) }),
+            "tester",
+            Origin::Request,
+            Priority::Normal,
+            time(),
+        );
+        let id = run.id;
+        let key = IdempotencyKey {
+            actor: "tester".to_owned(),
+            key: key.to_owned(),
+            hash: 1,
+            run: id,
+            time: time(),
+        };
+        let inserted = store
+            .insert_run(StoredRun {
+                run: run.clone(),
+                key: Some(key),
+            })
+            .await;
+        assert!(matches!(inserted, Ok(Inserted::New)));
+        run.state = RunState::Succeeded;
+        run.attempt = 1;
+        run.attempts = vec![AttemptRecord::started(1, time())];
+        run.finished = Some(time());
+        store.record(run).await.unwrap_or_else(|_| unreachable!());
+        id
+    }
+
+    async fn log(store: &MemoryStore, run: RunId, lines: u64) {
+        let lines = (1..=lines)
+            .map(|n| LogLine {
+                run,
+                record: LogRecord::new(
+                    1,
+                    n,
+                    LogLevel::Info,
+                    "t",
+                    "y".repeat(100),
+                    Vec::new(),
+                    time(),
+                ),
+            })
+            .collect();
+        store
+            .append_logs(lines)
+            .await
+            .unwrap_or_else(|_| unreachable!());
+    }
+
+    async fn read(store: &MemoryStore, run: RunId) -> Vec<LogRecord> {
+        store
+            .read_logs(run, 1, 0, 1_000, usize::MAX)
+            .await
+            .unwrap_or_else(|_| unreachable!())
+    }
+
+    #[tokio::test]
+    async fn the_oldest_finished_runs_lose_their_logs_first() {
+        let store = MemoryStore::with_limits(10_000, usize::MAX);
+        let runs = [
+            finished_run(&store, 10, "a").await,
+            finished_run(&store, 10, "b").await,
+            finished_run(&store, 10, "c").await,
+        ];
+        for run in runs {
+            log(&store, run, 40).await;
+        }
+        let oldest = read(&store, runs[0]).await;
+        assert_eq!(oldest.len(), 1);
+        assert_eq!(
+            oldest[0].message,
+            "40 log lines dropped: the memory store's log limit was reached"
+        );
+        assert_eq!(read(&store, runs[2]).await.len(), 40);
+    }
+
+    #[tokio::test]
+    async fn the_oldest_finished_runs_go_with_their_logs_and_keys() {
+        let store = MemoryStore::with_limits(usize::MAX, 2_500);
+        let first = finished_run(&store, 1_000, "first").await;
+        log(&store, first, 3).await;
+        let _second = finished_run(&store, 1_000, "second").await;
+        let third = finished_run(&store, 1_000, "third").await;
+        assert!(matches!(store.get_run(first).await, Ok(None)));
+        assert!(read(&store, first).await.is_empty());
+        assert!(matches!(store.get_run(third).await, Ok(Some(_))));
+        // Its key went with it: the same key makes a new run.
+        let _again = finished_run(&store, 10, "first").await;
+    }
+}

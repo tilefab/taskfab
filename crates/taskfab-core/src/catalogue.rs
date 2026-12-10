@@ -288,6 +288,18 @@ mod tests {
             (0..17).fold(TaskSpec::new("a", Nop), |t, i| t.tag(format!("t{i}"))),
         ]);
         assert!(matches!(tags, Err(BuildError::CatalogueTooLarge { .. })));
+        let big_schema =
+            |kib: usize| json!({"description": "x".repeat(kib * 1024), "properties": {}});
+        let schema = Tasks::build(vec![
+            TaskSpec::new("a", Nop).params_schema_json(big_schema(65)),
+        ]);
+        assert!(matches!(schema, Err(BuildError::CatalogueTooLarge { .. })));
+        let whole = Tasks::build(
+            (0..40)
+                .map(|i| TaskSpec::new(format!("t{i}"), Nop).params_schema_json(big_schema(60)))
+                .collect(),
+        );
+        assert!(matches!(whole, Err(BuildError::CatalogueTooLarge { .. })));
         let external = Tasks::build(vec![TaskSpec::new("a", Nop).params_schema_json(
             json!({"properties": {"x": {"$ref": "https://example.com/x"}}}),
         )]);

@@ -1088,6 +1088,22 @@ async fn code_schedules_are_checked_at_build_time() {
         .schedule(ScheduleSpec::new(name("ok"), every(60)).name(n))
         .build();
     assert!(dup.is_err());
+    // More code schedules than the schedule limit.
+    let named =
+        |s: &str| ScheduleSpec::new(name("ok"), every(60)).name(ScheduleName::try_from(s).unwrap());
+    let over = builder(&clock)
+        .max_schedules(1)
+        .schedule(named("one"))
+        .schedule(named("two"))
+        .build();
+    assert!(over.is_err());
+    assert!(
+        builder(&clock)
+            .max_schedules(1)
+            .schedule(named("one"))
+            .build()
+            .is_ok()
+    );
 }
 
 // ---------------------------------------------------------------------------------------
