@@ -1314,3 +1314,332 @@ async fn a_stopped_loop_degrades_the_engine_and_restarts() {
         .await;
     }
 }
+
+// ---------------------------------------------------------------------------------------
+// Attempts, queue and slots
+
+#[tokio::test]
+async fn shutdown_requeues_are_free_up_to_their_limit() {
+    let clock = TestClock::at_default();
+    let store = Arc::new(MemoryStore::new());
+    let spec = || {
+        TaskSpec::new("requeued", Block).policy(ExecutionPolicy::default().max_shutdown_requeues(1))
+    };
+    let mut run = None;
+    for round in 1..=2u32 {
+        let engine = builder(&clock)
+            .shared_store(store.clone())
+            .task(spec())
+            .build()
+            .unwrap();
+        engine.start().await.unwrap();
+        let api = engine.api();
+        let id = match run {
+            Some(id) => id,
+            None => submit(&api, "requeued", json!({})).await,
+        };
+        run = Some(id);
+        until(&format!("attempt {round} running"), || async {
+            let r = api.get_run(&cx(), id).await.unwrap();
+            r.state == RunState::Running && r.attempt == round
+        })
+        .await;
+        api.shutdown(&cx(), ShutdownMode::Now).await.unwrap();
+        engine.stopped().await;
+    }
+    let engine = builder(&clock)
+        .shared_store(store)
+        .task(spec())
+        .build()
+        .unwrap();
+    engine.start().await.unwrap();
+    let r = engine.api().get_run(&cx(), run.unwrap()).await.unwrap();
+    let attempts: Vec<(u32, bool)> = r.attempts.iter().map(|a| (a.number, a.consumed)).collect();
+    // The first shutdown is free; the second consumes the only attempt.
+    assert_eq!(attempts, [(1, false), (2, true)]);
+    assert_eq!(r.consumed_attempts, 1);
+    assert_eq!(r.state, RunState::Interrupted);
+}
+
+#[tokio::test]
+async fn a_queue_timeout_cancels_as_the_engine() {
+    let clock = TestClock::at_default();
+    let b = builder(&clock).max_running(1).task(
+        TaskSpec::new("impatient", Ok_)
+            .policy(ExecutionPolicy::default().queue_timeout(Duration::from_secs(10))),
+    );
+    let (_engine, api) = started(b).await;
+    let blocker = submit(&api, "block", json!({})).await;
+    until_state(&api, blocker, RunState::Running).await;
+    let run = submit(&api, "impatient", json!({})).await;
+    clock.advance(Duration::from_secs(9));
+    tokio::time::sleep(Duration::from_millis(20)).await;
+    assert_eq!(state_of(&api, run).await, RunState::Queued);
+    clock.advance(Duration::from_secs(1));
+    let done = finished(&api, run).await;
+    assert_eq!(done.state, RunState::Cancelled);
+    let c = done.cancellation.unwrap();
+    assert_eq!(c.actor, "engine");
+    assert_eq!(c.reason.as_deref(), Some("queue timeout"));
+    assert!(done.attempts.is_empty());
+    api.cancel(&cx(), blocker, None).await.unwrap();
+}
+
+#[tokio::test]
+async fn max_concurrent_holds_back_its_task_only() {
+    let clock = TestClock::at_default();
+    let b = builder(&clock)
+        .task(TaskSpec::new("single", Block).policy(ExecutionPolicy::default().max_concurrent(1)));
+    let (_engine, api) = started(b).await;
+    let a = submit(&api, "single", json!({})).await;
+    let b = submit(&api, "single", json!({})).await;
+    let other = submit(&api, "ok", json!({})).await;
+    until_state(&api, a, RunState::Running).await;
+    assert_eq!(finished(&api, other).await.state, RunState::Succeeded);
+    assert_eq!(state_of(&api, b).await, RunState::Queued);
+    api.cancel(&cx(), a, None).await.unwrap();
+    until_state(&api, b, RunState::Running).await;
+    api.cancel(&cx(), b, None).await.unwrap();
+}
+
+/// Blocks its thread, never yielding, until released: an abort cannot stop it.
+struct Spinner(Arc<std::sync::atomic::AtomicBool>);
+#[async_trait]
+impl TaskHandler for Spinner {
+    async fn run(&self, _: RunContext, _: Value) -> Result<Output, TaskError> {
+        while !self.0.load(std::sync::atomic::Ordering::SeqCst) {
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        Ok(Output::new())
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_abandoned_attempt_keeps_its_slot_until_it_ends() {
+    let clock = TestClock::at_default();
+    let release = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let b = builder(&clock).max_running(1).task(
+        TaskSpec::new("spinner", Spinner(release.clone())).policy(
+            ExecutionPolicy::default()
+                .timeout(Duration::from_secs(5))
+                .cancel_grace(Duration::from_secs(1)),
+        ),
+    );
+    let (_engine, api) = started(b).await;
+    let stuck = submit(&api, "spinner", json!({})).await;
+    until_state(&api, stuck, RunState::Running).await;
+    let next = submit(&api, "ok", json!({})).await;
+    // The timeout, then the grace, then the abort that cannot take effect.
+    until("the attempt is abandoned", || async {
+        clock.advance(Duration::from_secs(1));
+        state_of(&api, stuck).await == RunState::TimedOut
+    })
+    .await;
+    let r = api.get_run(&cx(), stuck).await.unwrap();
+    assert!(r.attempts[0].abandoned);
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    assert_eq!(
+        state_of(&api, next).await,
+        RunState::Queued,
+        "the abandoned attempt still holds the only slot"
+    );
+    release.store(true, std::sync::atomic::Ordering::SeqCst);
+    assert_eq!(finished(&api, next).await.state, RunState::Succeeded);
+}
+
+#[tokio::test]
+async fn no_attempt_starts_once_draining() {
+    let clock = TestClock::at_default();
+    let store = Arc::new(MemoryStore::new());
+    let engine = builder(&clock)
+        .max_running(1)
+        .shared_store(store.clone())
+        .build()
+        .unwrap();
+    engine.start().await.unwrap();
+    let api = engine.api();
+    let blocker = submit(&api, "block", json!({})).await;
+    until_state(&api, blocker, RunState::Running).await;
+    let waiting = submit(&api, "ok", json!({})).await;
+    api.shutdown(
+        &cx(),
+        ShutdownMode::Drain {
+            grace: Duration::from_secs(30),
+        },
+    )
+    .await
+    .unwrap();
+    // A run that a drain waits for can be cancelled; its slot frees, and nothing starts.
+    api.cancel(&cx(), blocker, None).await.unwrap();
+    tokio::time::timeout(Duration::from_secs(10), engine.stopped())
+        .await
+        .unwrap();
+    let next = builder(&clock).shared_store(store).build().unwrap();
+    next.start().await.unwrap();
+    let r = next.api().get_run(&cx(), waiting).await.unwrap();
+    assert!(r.attempts.is_empty(), "a run started while draining");
+}
+
+#[tokio::test]
+async fn progress_is_never_stored() {
+    let clock = TestClock::at_default();
+    let (_engine, api) = started(builder(&clock)).await;
+    let run = submit(&api, "progress", json!({})).await;
+    until("progress", || async {
+        api.get_run(&cx(), run).await.unwrap().progress.is_some()
+    })
+    .await;
+    api.cancel(&cx(), run, None).await.unwrap();
+    assert!(finished(&api, run).await.progress.is_none());
+}
+
+// ---------------------------------------------------------------------------------------
+// Schedules over time
+
+#[tokio::test]
+async fn resuming_fires_none_of_the_paused_times() {
+    let clock = TestClock::at_default();
+    let (_engine, api) = started(builder(&clock)).await;
+    let s = api
+        .create_schedule(&cx(), ScheduleSpec::new(name("ok"), every(60)))
+        .await
+        .unwrap();
+    let id = ScheduleRef::Id(s.summary.id);
+    until("first fire", || async {
+        schedule_runs(&api, s.summary.id).await.len() == 1
+    })
+    .await;
+    api.pause_schedule(&cx(), &id).await.unwrap();
+    clock.advance(Duration::from_secs(300));
+    tokio::time::sleep(Duration::from_millis(20)).await;
+    let resumed = api.resume_schedule(&cx(), &id).await.unwrap();
+    assert!(resumed.summary.next_fires[0] > clock.now());
+    tokio::time::sleep(Duration::from_millis(30)).await;
+    assert_eq!(schedule_runs(&api, s.summary.id).await.len(), 1);
+    // A manual fire moves neither the last fire nor the next fires.
+    let before = api.get_schedule(&cx(), &id).await.unwrap().summary;
+    api.trigger_schedule(&cx(), &id).await.unwrap();
+    let after = api.get_schedule(&cx(), &id).await.unwrap().summary;
+    assert_eq!(before.last_fire, after.last_fire);
+    assert_eq!(before.next_fires, after.next_fires);
+}
+
+#[tokio::test]
+async fn a_once_within_the_grace_fires_at_once_and_rearms_when_moved_later() {
+    let clock = TestClock::at_default();
+    let (_engine, api) = started(builder(&clock)).await;
+    let past = clock
+        .now()
+        .checked_sub(jiff::SignedDuration::from_secs(30))
+        .unwrap();
+    let s = api
+        .create_schedule(&cx(), ScheduleSpec::new(name("ok"), Trigger::once_at(past)))
+        .await
+        .unwrap();
+    let id = ScheduleRef::Id(s.summary.id);
+    until("the late once fires", || async {
+        schedule_runs(&api, s.summary.id).await.len() == 1
+    })
+    .await;
+    until("completed", || async {
+        api.get_schedule(&cx(), &id).await.unwrap().summary.state == ScheduleState::Completed
+    })
+    .await;
+    let later = clock
+        .now()
+        .checked_add(jiff::SignedDuration::from_secs(120))
+        .unwrap();
+    let moved = api
+        .update_schedule(
+            &cx(),
+            &id,
+            ScheduleUpdate::new().trigger(Trigger::once_at(later)),
+        )
+        .await
+        .unwrap();
+    assert_eq!(moved.summary.state, ScheduleState::Active);
+    assert_eq!(moved.summary.next_fires, [later]);
+    clock.advance(Duration::from_secs(120));
+    until("the moved once fires", || async {
+        schedule_runs(&api, s.summary.id).await.len() == 2
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn jitter_delays_one_fire_without_moving_the_next() {
+    let clock = TestClock::at_default();
+    let (_engine, api) = started(builder(&clock)).await;
+    let s = api
+        .create_schedule(
+            &cx(),
+            ScheduleSpec::new(name("ok"), every(60)).jitter(Duration::from_secs(10)),
+        )
+        .await
+        .unwrap();
+    let nominal = s.summary.next_fires.clone();
+    for (i, w) in nominal.windows(2).enumerate() {
+        assert_eq!(
+            w[1].duration_since(w[0]),
+            jiff::SignedDuration::from_secs(60),
+            "nominal fires {i}"
+        );
+    }
+    // Step through the first two nominal fires, one second at a time.
+    let mut created = Vec::new();
+    for _ in 0..80 {
+        let runs = schedule_runs(&api, s.summary.id).await;
+        if runs.len() > created.len() {
+            created = runs.iter().rev().map(|r| r.created).collect();
+        }
+        if created.len() == 2 {
+            break;
+        }
+        clock.advance(Duration::from_secs(1));
+        tokio::time::sleep(Duration::from_millis(3)).await;
+    }
+    assert_eq!(created.len(), 2);
+    for (fire, at) in created.iter().zip(&nominal) {
+        let delay = fire.duration_since(*at);
+        assert!(
+            delay >= jiff::SignedDuration::ZERO && delay <= jiff::SignedDuration::from_secs(11),
+            "a fire {delay:?} after its nominal time"
+        );
+    }
+    let after = api
+        .get_schedule(&cx(), &ScheduleRef::Id(s.summary.id))
+        .await
+        .unwrap()
+        .summary;
+    assert_eq!(
+        after.next_fires[0], nominal[2],
+        "the jitter moved the next fires"
+    );
+}
+
+#[tokio::test]
+async fn a_time_already_fired_never_fires_again() {
+    let clock = TestClock::at_default();
+    let (_engine, api) = started(builder(&clock)).await;
+    let s = api
+        .create_schedule(&cx(), ScheduleSpec::new(name("ok"), every(600)))
+        .await
+        .unwrap();
+    until("first fire", || async {
+        schedule_runs(&api, s.summary.id).await.len() == 1
+    })
+    .await;
+    // The wall clock goes back half an hour: the fire already made is not made again.
+    clock.jump(jiff::SignedDuration::from_mins(-30));
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    clock.advance(Duration::from_secs(25 * 60));
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    assert_eq!(schedule_runs(&api, s.summary.id).await.len(), 1);
+    let got = api
+        .get_schedule(&cx(), &ScheduleRef::Id(s.summary.id))
+        .await
+        .unwrap()
+        .summary;
+    let last = got.last_fire.unwrap();
+    assert!(got.next_fires.iter().all(|t| *t > last));
+}
