@@ -159,7 +159,13 @@ impl FieldSpec {
 
     fn parse(&self, field: &str) -> Result<ValueSet, CronError> {
         let mut set = 0u64;
+        let listed = field.contains(',');
         for item in field.split(',') {
+            if listed && item == "*" {
+                // `*` stands for the whole field: in a list it adds nothing, and the
+                // evaluator refuses it.
+                return Err(self.error(field, "`*` cannot be part of a list"));
+            }
             let (range, step) = match item.split_once('/') {
                 Some((range, step)) => {
                     if step.is_empty() || !step.bytes().all(|b| b.is_ascii_digit()) {
@@ -333,6 +339,8 @@ mod tests {
             "5/10 * * * *",
             "a * * * *",
             "1,,2 * * * *",
+            "*,5 * * * *",
+            "* * * * 1,*",
             "- * * * *",
             "",
         ] {

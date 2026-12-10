@@ -352,4 +352,97 @@ mod tests {
             .is_err()
         );
     }
+
+    mod cron_property {
+        use super::*;
+        use proptest::prelude::*;
+
+        /// One part of a list: a value, a range, a step or a stepped range.
+        fn part(min: u32, max: u32) -> BoxedStrategy<String> {
+            let v = move || min..=max;
+            prop_oneof![
+                v().prop_map(|a| a.to_string()),
+                (v(), v()).prop_map(|(a, b)| format!("{}-{}", a.min(b), a.max(b))),
+                (1..=max).prop_map(|n| format!("*/{n}")),
+                (v(), v(), 1..=max).prop_map(|(a, b, n)| format!("{}-{}/{n}", a.min(b), a.max(b))),
+            ]
+            .boxed()
+        }
+
+        /// A field: mostly valid, sometimes out of range (to exercise the refusals).
+        fn field(min: u32, max: u32) -> BoxedStrategy<String> {
+            prop_oneof![
+                3 => Just("*".to_owned()),
+                8 => prop::collection::vec(part(min, max), 1..=3).prop_map(|p| p.join(",")),
+                1 => Just(format!("{}", max + 1)),
+            ]
+            .boxed()
+        }
+
+        fn expression() -> impl Strategy<Value = String> {
+            (
+                prop::option::of(field(0, 59)),
+                field(0, 59),
+                field(0, 23),
+                field(1, 31),
+                field(1, 12),
+                field(0, 7),
+            )
+                .prop_map(|(s, m, h, dom, mon, dow)| {
+                    let five = format!("{m} {h} {dom} {mon} {dow}");
+                    match s {
+                        Some(s) => format!("{s} {five}"),
+                        None => five,
+                    }
+                })
+        }
+
+        proptest! {
+            #![proptest_config(ProptestConfig::with_cases(256))]
+
+            /// ENG-019: what the validator accepts, croner accepts, with the same fires.
+            #[test]
+            fn croner_agrees_with_the_validator(expr in expression(), day in 0i64..365) {
+                let Ok(ours) = CronExpr::parse(&expr) else {
+                    return Ok(());
+                };
+                let start = ts("2026-01-01T00:00:00Z")
+                    .checked_add(SignedDuration::from_hours(24 * day))
+                    .unwrap();
+                let compiled = Compiled::new(&Trigger::cron(expr.clone()), start);
+                prop_assert!(compiled.is_ok(), "croner refused {expr}: {:?}", compiled.err());
+                let compiled = compiled.unwrap();
+                // Seconds over 6 hours, or minutes over 8 days.
+                let (step, count) = if ours.has_seconds { (1, 6 * 3600) } else { (60, 8 * 1440) };
+                let end = start.checked_add(SignedDuration::from_secs(step * count)).unwrap();
+                let mut expected = Vec::new();
+                for i in 0..count {
+                    let t = start.checked_add(SignedDuration::from_secs(step * i)).unwrap();
+                    let dt = TimeZone::UTC.to_datetime(t);
+                    let dow = u32::from(dt.weekday().to_sunday_zero_offset().unsigned_abs());
+                    let matched = ours.matches(
+                        u32::from(dt.month().unsigned_abs()),
+                        u32::from(dt.day().unsigned_abs()),
+                        dow,
+                        u32::from(dt.hour().unsigned_abs()),
+                        u32::from(dt.minute().unsigned_abs()),
+                        u32::from(dt.second().unsigned_abs()),
+                    );
+                    if matched {
+                        expected.push(t);
+                    }
+                }
+                let mut fired = Vec::new();
+                let mut at = start.checked_sub(SignedDuration::from_secs(1)).unwrap();
+                while let Some(next) = compiled.next_after(at) {
+                    if next >= end {
+                        break;
+                    }
+                    fired.push(next);
+                    at = next;
+                }
+                prop_assert_eq!(fired, expected, "fires of {}", expr);
+            }
+        }
+    }
 }
