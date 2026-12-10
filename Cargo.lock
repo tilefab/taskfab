@@ -2070,8 +2070,10 @@ dependencies = [
 name = "taskfab-mirror"
 version = "0.1.0"
 dependencies = [
- "futures-core",
+ "proptest",
+ "serde_json",
  "taskfab-api",
+ "taskfab-core",
  "thiserror",
  "tokio",
  "tokio-stream",
