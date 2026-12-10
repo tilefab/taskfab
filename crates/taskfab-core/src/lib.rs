@@ -39,6 +39,8 @@ mod triggers;
 #[cfg(any(test, feature = "testing"))]
 pub mod testing;
 
+/// The attribute that implements [`TaskHandler`] (`async_trait`).
+pub use async_trait::async_trait;
 pub use clock::{Clock, SystemClock};
 pub use engine::{BuildError, Engine, EngineBuilder, StartError};
 pub use logs::EngineLayer;

@@ -2,7 +2,40 @@
 //! or by a request, keeps their history and logs, and lets any number of clients watch it
 //! and act on it, in process or over gRPC.
 //!
-//! This facade re-exports `taskfab-api` and `taskfab-core`, and the other crates behind
-//! the features `server`, `client`, `mirror` and `console`.
+//! This facade re-exports `taskfab-api` (the types, errors and the `EngineApi` trait) and
+//! `taskfab-core` (the engine), and the other crates behind the features `server`,
+//! `client`, `mirror` and `console`. The default store is the in-memory one.
+//!
+//! ```
+//! use std::time::Duration;
+//!
+//! use taskfab::{
+//!     Engine, Output, RunContext, ScheduleSpec, TaskError, TaskHandler, TaskSpec, Trigger,
+//! };
+//!
+//! struct Report;
+//!
+//! #[taskfab::async_trait]
+//! impl TaskHandler for Report {
+//!     async fn run(&self, _ctx: RunContext, _params: serde_json::Value) -> Result<Output, TaskError> {
+//!         Ok(Output::summary("report sent"))
+//!     }
+//! }
+//!
+//! let engine = Engine::builder()
+//!     .name("example")
+//!     .task(TaskSpec::new("report", Report))
+//!     .schedule(
+//!         ScheduleSpec::new("report".try_into()?, Trigger::every(Duration::from_secs(3600)))
+//!             .name("hourly-report".try_into()?),
+//!     )
+//!     .build()?;
+//! // `engine.start().await` then runs it; `engine.api()` is the in-process `EngineApi`.
+//! # let _ = engine;
+//! # Ok::<(), Box<dyn std::error::Error>>(())
+//! ```
 
 #![forbid(unsafe_code)]
+
+pub use taskfab_api::*;
+pub use taskfab_core::*;
