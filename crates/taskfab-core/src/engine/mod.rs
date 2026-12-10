@@ -675,6 +675,9 @@ impl Inner {
                     state: EngineState::Running,
                 },
             );
+            drop(st);
+            // Fires held while the store failed are due again.
+            self.wake_scheduler.notify_one();
         }
     }
 

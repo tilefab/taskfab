@@ -572,12 +572,18 @@ impl Inner {
         loop {
             let notified = self.wake_scheduler.notified();
             let now = self.now();
+            // A due fire is aimed at only when it can be made: otherwise a fire left in
+            // the past would make `sleep_until` return at once, and the loop would spin.
             let next = {
                 let st = self.lock();
-                st.schedules
-                    .values()
-                    .filter_map(|e| e.due.map(|d| d.1))
-                    .min()
+                if st.phase == Phase::Running && st.store_down.is_none() {
+                    st.schedules
+                        .values()
+                        .filter_map(|e| e.due.map(|d| d.1))
+                        .min()
+                } else {
+                    None
+                }
             };
             let step = clock::add(now, self.config.sleep_step);
             let target = next.map_or(step, |n| n.min(step));

@@ -10,8 +10,8 @@ use std::time::Duration;
 
 use jiff::Timestamp;
 use taskfab_api::{
-    ApiError, Cursor, EngineInstance, Event, EventFilter, EventPayload, EventStream, StreamItem,
-    TaskName,
+    ApiError, Cursor, EngineInstance, EngineState, Event, EventFilter, EventPayload, EventStream,
+    StreamItem, TaskName,
 };
 use tokio::sync::Notify;
 
@@ -123,7 +123,7 @@ impl Bus {
                 continue;
             }
             q.examined = seq;
-            if !sub.filter.accepts(&event.payload, task.as_ref()) {
+            if !selected(&sub.filter, &event.payload, task.as_ref()) {
                 continue;
             }
             if q.items.len() >= self.limits.queue_events
@@ -218,7 +218,7 @@ impl Bus {
                     .task()
                     .cloned()
                     .or_else(|| task_of(&event.payload));
-                if filter.accepts(&event.payload, task.as_ref()) {
+                if selected(&filter, &event.payload, task.as_ref()) {
                     let mut e = event.clone();
                     e.prev_seq = q.delivered;
                     q.delivered = e.seq;
@@ -317,6 +317,17 @@ impl std::fmt::Debug for SubscriptionStream {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("SubscriptionStream").finish_non_exhaustive()
     }
+}
+
+/// Whether a subscriber with `filter` gets `payload`: `EngineState { Stopped }`, the last
+/// event of every subscription, passes any filter.
+fn selected(filter: &EventFilter, payload: &EventPayload, task: Option<&TaskName>) -> bool {
+    matches!(
+        payload,
+        EventPayload::EngineState {
+            state: EngineState::Stopped
+        }
+    ) || filter.accepts(payload, task)
 }
 
 #[cfg(test)]

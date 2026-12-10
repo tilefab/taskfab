@@ -2055,6 +2055,7 @@ dependencies = [
  "serde",
  "serde_json",
  "taskfab-api",
+ "taskfab-core",
  "thiserror",
  "tokio",
  "tokio-stream",

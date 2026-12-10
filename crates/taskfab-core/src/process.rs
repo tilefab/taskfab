@@ -653,7 +653,9 @@ pub(crate) async fn run(p: ProcessRun<'_>) -> HandlerResult {
     let status = match status {
         Ok(s) => s,
         Err(e) => {
-            return HandlerResult::Err(TaskError::Retryable(format!("cannot wait for {name}: {e}")));
+            return HandlerResult::Err(TaskError::Retryable(format!(
+                "cannot wait for {name}: {e}"
+            )));
         }
     };
     match status.code() {

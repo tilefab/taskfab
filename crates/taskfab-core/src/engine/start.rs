@@ -254,9 +254,13 @@ impl Inner {
                 break;
             }
             if self.now() >= deadline {
+                // Past the deadline: stop what still runs, then wait for each attempt to
+                // end (it wakes the drain); sleeping until a past deadline would spin.
                 for ctl in &running {
                     ctl.stop(super::Cause::Shutdown);
                 }
+                notified.await;
+                continue;
             }
             tokio::select! {
                 () = notified => {}
