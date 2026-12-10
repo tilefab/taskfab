@@ -213,7 +213,7 @@ impl Inner {
                 );
                 st.bus.close_all();
                 drop(st);
-                let _ = self.stopped.send(true);
+                self.stopped.send_replace(true);
             }
             Phase::Running => {
                 st.phase = Phase::Draining;
@@ -302,7 +302,7 @@ impl Inner {
         drop(st);
         self.wake_dispatcher.notify_one();
         self.wake_scheduler.notify_one();
-        let _ = self.stopped.send(true);
+        self.stopped.send_replace(true);
     }
 
     /// Purges what retention no longer keeps, periodically.

@@ -185,6 +185,8 @@ pub trait Store: Send + Sync + std::fmt::Debug + 'static + sealed::Sealed {
     async fn purge(&self, now: Timestamp, retention: &Retention) -> Result<Purged, StoreError>;
     /// Returns once every write before it is durable.
     async fn flush(&self) -> Result<(), StoreError>;
+    /// Whether the store accepts writes again, during an outage.
+    async fn probe(&self) -> Result<(), StoreError>;
     /// Whether what it holds survives a restart.
     fn is_persistent(&self) -> bool {
         false

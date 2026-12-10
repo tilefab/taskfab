@@ -436,4 +436,8 @@ impl Store for MemoryStore {
     async fn flush(&self) -> Result<(), StoreError> {
         Ok(())
     }
+
+    async fn probe(&self) -> Result<(), StoreError> {
+        self.check_write()
+    }
 }

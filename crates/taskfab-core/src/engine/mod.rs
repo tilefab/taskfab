@@ -662,6 +662,31 @@ impl Inner {
                 let state = st.engine_state();
                 st.publish(self.now(), EventPayload::EngineState { state });
             }
+            drop(st);
+            // Writing calls are refused during the outage: a probe ends it.
+            if let Some(inner) = self.arc() {
+                tokio::spawn(inner.probe_store());
+            }
+        }
+    }
+
+    /// Probes the store with backoff until it accepts writes again, then ends the outage.
+    /// Paced by `tokio::time`: the retry interval decides no outcome (§13.3).
+    async fn probe_store(self: Arc<Self>) {
+        let mut delay = Duration::from_millis(50);
+        loop {
+            tokio::time::sleep(delay).await;
+            {
+                let st = self.lock();
+                if st.store_down.is_none() || st.phase == Phase::Stopped {
+                    return;
+                }
+            }
+            if self.store.probe().await.is_ok() {
+                self.store_recovered();
+                return;
+            }
+            delay = (delay * 2).min(Duration::from_secs(5));
         }
     }
 
