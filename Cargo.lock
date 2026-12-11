@@ -2018,11 +2018,15 @@ dependencies = [
  "serde",
  "serde_json",
  "taskfab-api",
+ "taskfab-console",
+ "taskfab-core",
  "taskfab-mirror",
  "thiserror",
  "tilefab",
  "tokio",
+ "tokio-stream",
  "tracing",
+ "tracing-subscriber",
 ]
 
 [[package]]
@@ -2070,8 +2074,10 @@ dependencies = [
 name = "taskfab-mirror"
 version = "0.1.0"
 dependencies = [
- "futures-core",
+ "proptest",
+ "serde_json",
  "taskfab-api",
+ "taskfab-core",
  "thiserror",
  "tokio",
  "tokio-stream",
@@ -2229,6 +2235,7 @@ dependencies = [
  "crossterm",
  "tilefab-core",
  "tracing",
+ "unicode-segmentation",
 ]
 
 [[package]]

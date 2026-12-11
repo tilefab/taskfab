@@ -39,3 +39,11 @@
 
 pub use taskfab_api::*;
 pub use taskfab_core::*;
+
+/// The state mirror (feature `mirror`).
+#[cfg(feature = "mirror")]
+pub use taskfab_mirror as mirror;
+
+/// The terminal console (feature `console`).
+#[cfg(feature = "console")]
+pub use taskfab_console as console;

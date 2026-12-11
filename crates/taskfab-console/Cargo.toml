@@ -16,8 +16,22 @@ serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
 tilefab.workspace = true
-tokio = { workspace = true, features = ["sync"] }
+tokio = { workspace = true, features = ["macros", "rt", "sync", "time"] }
+tokio-stream.workspace = true
 tracing.workspace = true
+
+[dev-dependencies]
+taskfab-console = { path = ".", features = ["testing"] }
+taskfab-core = { workspace = true, features = ["testing"] }
+tilefab = { workspace = true, features = ["testing"] }
+tokio = { workspace = true, features = ["macros", "rt-multi-thread", "test-util"] }
+tracing.workspace = true
+tracing-subscriber.workspace = true
+
+[features]
+default = []
+# `Console::simulated`, a console on a simulated terminal, for tests.
+testing = ["tilefab/testing"]
 
 [lints]
 workspace = true
