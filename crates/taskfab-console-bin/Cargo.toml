@@ -21,8 +21,15 @@ taskfab-console.workspace = true
 clap.workspace = true
 directories.workspace = true
 serde.workspace = true
-tokio = { workspace = true, features = ["macros", "rt-multi-thread"] }
+thiserror.workspace = true
+tokio = { workspace = true, features = ["macros", "rt-multi-thread", "signal"] }
 toml.workspace = true
+
+[dev-dependencies]
+taskfab-core.workspace = true
+taskfab-server.workspace = true
+serde_json.workspace = true
+tokio = { workspace = true, features = ["macros", "rt-multi-thread", "process"] }
 
 [features]
 default = ["remote"]

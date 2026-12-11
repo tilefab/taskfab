@@ -100,3 +100,14 @@ Rust version, a change of the protocol (its minor version), a migration of the
 - `taskfab-console`: following a run's logs (`run --follow`, `logs -f`) no longer sends a
   line number as a page token, which the engine refused when the stream had to be read
   again.
+- `taskfab-console-bin`: the `taskfab-console` binary. With a command after the options it
+  runs it once and exits with its code; without one it opens the interactive console on a
+  terminal, or writes the engine's journal to stdout without a terminal or with `--plain`
+  (`--format text|jsonl`, `--logs <level>`). The engine is reached through
+  `taskfab-client` (feature `remote`, on by default): `--endpoint`, `--ca`, `--cert` and
+  `--key`, `--token-file` or `--token-env`, `--pq-key-exchange`, or a profile of
+  `config.toml` in the console's configuration directory (`--profile`, `--config`), whose
+  values the command line overrides. A path starting with `~/` is the home directory, and
+  nothing else is expanded. The history is kept per profile. A wrong command line or
+  configuration exits with code 2; `PlainError::exit_code` gives the code of a journal that
+  stopped on an error.

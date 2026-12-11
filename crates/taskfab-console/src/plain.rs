@@ -87,6 +87,20 @@ pub enum PlainError {
     Connection(ConnectionError),
 }
 
+impl PlainError {
+    /// The exit code of a journal that stopped on this error (CLIENT §3.7): the engine's
+    /// error gives its code; a failed connection 3 for a refused identity and 4 otherwise; a
+    /// journal that cannot be written 1.
+    pub fn exit_code(&self) -> u8 {
+        match self {
+            Self::Write(_) => 1,
+            Self::Engine(e) => crate::ops::exit_code(e),
+            Self::Connection(e) if e.kind == ConnectionErrorKind::Unauthenticated => 3,
+            Self::Connection(_) => 4,
+        }
+    }
+}
+
 impl Console {
     /// Writes the events of the engine behind `api` to `writer`, in plain mode, until the
     /// engine stops: `Ok(())` then. A slow writer never slows the engine: the subscription
