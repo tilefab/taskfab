@@ -78,7 +78,11 @@ async fn every_listener_needs_its_authentication() {
     );
     assert!(reason.contains("client CA"), "{reason}");
     let reason = listener_error(builder().listen_unix("/tmp/never.sock").build());
-    assert!(reason.contains("local_trust"), "{reason}");
+    if cfg!(unix) {
+        assert!(reason.contains("local_trust"), "{reason}");
+    } else {
+        assert!(reason.contains("not supported"), "{reason}");
+    }
     let reason = listener_error(builder().listen_in_memory().build());
     assert!(reason.contains("tokens"), "{reason}");
     assert!(matches!(
