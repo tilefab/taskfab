@@ -485,10 +485,8 @@ async fn confirmations_need_yes() {
             "{line}: {ended:?}"
         );
     }
-    assert_eq!(
-        api.get_run(&cx(), run).await.unwrap().state,
-        RunState::Running
-    );
+    // Nothing was cancelled: the run is still active (queued or running).
+    assert!(!api.get_run(&cx(), run).await.unwrap().state.is_terminal());
     let yes = || CommandOptions::default().yes(true);
     let ended = command(api.clone(), &format!("cancel {suffix}"), yes()).await;
     assert_eq!(ended.code, 0, "{ended:?}");
