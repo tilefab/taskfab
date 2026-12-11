@@ -33,3 +33,16 @@ Rust version, a change of the protocol (its minor version), a migration of the
   duration where it enters: `not_before` and the time range of a run filter
   (`InvalidParams`), the period, start and jitter of a schedule (`InvalidSchedule`), the
   durations of an execution policy (`InvalidSetting` at `build()`). `RunSummary::new`.
+- `taskfab-server`: a gRPC server for any `EngineApi`, on TCP with TLS 1.3 only (the hybrid
+  post-quantum group X25519MLKEM768 first; `PqPolicy::Require` refuses a classical key
+  exchange), plaintext loopback for tests, a Unix socket (mode `0600`, peer identified by
+  uid) and in-process connections. Identities from a client certificate (common name, DNS or
+  URI name), a bearer token (`tokens.toml`, hashed, with expiry; `generate_token`) or a uid;
+  roles observer, operator and admin from `roles.toml`, optionally restricted to tasks by name
+  or tag; `reload_auth` swaps both files atomically and ends the streams of a revoked or
+  expired token. Each listener is checked at `build()` for the authentication it needs.
+  Limits per identity (connections, concurrent calls, subscriptions, submission rate) and per
+  page (runs, log lines, 1 MiB of log text), secrets masked in every answer and redacted from
+  errors, and an audit of mutating calls and refusals (aggregated per minute) to an
+  `AuditSink`, such as `FileAuditSink`. gRPC-Web and CORS on the same endpoint (feature
+  `web`, on by default).
