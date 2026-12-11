@@ -26,9 +26,8 @@ mod catalogue;
 mod clock;
 mod engine;
 mod executor;
-// The lock of a persistent store; `SqliteStore` will use it, and it is tested now on every
-// platform.
-#[cfg_attr(not(test), allow(dead_code))]
+// The lock of a persistent store (`SqliteStore`), tested on every platform.
+#[cfg_attr(not(any(test, feature = "sqlite")), allow(dead_code))]
 mod lock_file;
 mod logs;
 mod process;
@@ -45,6 +44,11 @@ pub use clock::{Clock, SystemClock};
 pub use engine::{BuildError, Engine, EngineBuilder, StartError};
 pub use logs::EngineLayer;
 pub use process::{ExitOutcome, InheritEnv, ProcessSpec};
+#[cfg(feature = "sqlite")]
+pub use store::{
+    DEFAULT_READ_CONNECTIONS, Durability, MAX_READ_CONNECTIONS, OpenError, SqliteOptions,
+    SqliteStore,
+};
 pub use store::{
     Fire, Inserted, Loaded, LogLine, MemoryStore, Purged, Retention, Store, StoreError,
     StoreErrorKind, StoredRun, StoredSchedule,

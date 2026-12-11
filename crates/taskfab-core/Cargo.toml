@@ -43,7 +43,7 @@ windows-sys = { workspace = true, features = [
 
 [dev-dependencies]
 # The engine's own tests use its `testing` feature.
-taskfab-core = { path = ".", features = ["testing"] }
+taskfab-core = { path = ".", features = ["testing", "sqlite"] }
 proptest.workspace = true
 tokio = { workspace = true, features = ["macros", "rt-multi-thread", "test-util"] }
 

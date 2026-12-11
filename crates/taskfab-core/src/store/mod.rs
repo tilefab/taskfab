@@ -11,9 +11,18 @@ use taskfab_api::{
     IdSuffix, LogRecord, Run, RunFilter, RunId, RunSummary, ScheduleId, ScheduleSummary,
 };
 
+#[cfg(all(test, feature = "sqlite"))]
+pub(crate) mod contract;
 mod memory;
+#[cfg(feature = "sqlite")]
+mod sqlite;
 
 pub use memory::MemoryStore;
+#[cfg(feature = "sqlite")]
+pub use sqlite::{
+    DEFAULT_READ_CONNECTIONS, Durability, MAX_READ_CONNECTIONS, OpenError, SqliteOptions,
+    SqliteStore,
+};
 
 pub(crate) mod sealed {
     pub trait Sealed {}
@@ -44,6 +53,14 @@ impl StoreError {
     pub fn transient(message: impl Into<String>) -> Self {
         Self {
             kind: StoreErrorKind::Transient,
+            message: message.into(),
+        }
+    }
+
+    /// A corrupt row.
+    pub fn corrupt(message: impl Into<String>) -> Self {
+        Self {
+            kind: StoreErrorKind::Corrupt,
             message: message.into(),
         }
     }

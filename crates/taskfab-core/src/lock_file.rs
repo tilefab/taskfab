@@ -31,11 +31,11 @@ pub(crate) struct LockFile {
 #[derive(Debug, thiserror::Error)]
 pub(crate) enum LockError {
     /// Another process (or another store of this process) holds the lock.
-    #[error("{path} is locked by {holder}")]
+    #[error("{path} is locked by {}", holder_text(*holder))]
     Locked {
         path: PathBuf,
-        /// `process <id>`, or `an unknown process` when the file names none.
-        holder: String,
+        /// The holder's process id, when the file names one.
+        holder: Option<u32>,
     },
     /// The lock file could not be opened, read or written.
     #[error("cannot use the lock file {path}: {source}")]
@@ -85,15 +85,20 @@ fn open(path: &Path) -> io::Result<File> {
     options.open(path)
 }
 
-fn read_holder(file: &mut File) -> String {
-    let mut text = String::new();
-    let read = file
-        .seek(SeekFrom::Start(0))
-        .and_then(|_| file.take(32).read_to_string(&mut text));
-    match read.ok().and_then(|_| text.trim().parse::<u32>().ok()) {
+/// `process <id>`, or `an unknown process` when the lock file names none.
+pub(crate) fn holder_text(holder: Option<u32>) -> String {
+    match holder {
         Some(pid) => format!("process {pid}"),
         None => "an unknown process".to_owned(),
     }
+}
+
+fn read_holder(file: &mut File) -> Option<u32> {
+    let mut text = String::new();
+    file.seek(SeekFrom::Start(0))
+        .and_then(|_| file.take(32).read_to_string(&mut text))
+        .ok()?;
+    text.trim().parse::<u32>().ok()
 }
 
 fn write_holder(file: &mut File) -> io::Result<()> {
@@ -208,7 +213,7 @@ mod tests {
         assert_eq!(first.path(), path.0.as_path());
         match LockFile::acquire(&path.0) {
             Err(LockError::Locked { holder, .. }) => {
-                assert_eq!(holder, format!("process {}", std::process::id()));
+                assert_eq!(holder, Some(std::process::id()));
             }
             other => panic!("expected a refused lock, got {other:?}"),
         }
