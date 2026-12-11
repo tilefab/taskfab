@@ -12,9 +12,13 @@ publish = false
 taskfab = { path = "../taskfab", features = ["server", "client", "mirror", "console"] }
 
 [dev-dependencies]
+# The conformance suite.
+taskfab-core = { workspace = true, features = ["testing"] }
 proptest.workspace = true
 rcgen.workspace = true
+serde_json.workspace = true
 tokio = { workspace = true, features = ["macros", "rt-multi-thread", "test-util"] }
+tokio-stream.workspace = true
 
 [lints]
 workspace = true

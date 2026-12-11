@@ -44,6 +44,14 @@ pub use taskfab_core::*;
 #[cfg(feature = "mirror")]
 pub use taskfab_mirror as mirror;
 
+/// The gRPC server (feature `server`).
+#[cfg(feature = "server")]
+pub use taskfab_server as server;
+
+/// The gRPC client (feature `client`).
+#[cfg(feature = "client")]
+pub use taskfab_client as client;
+
 /// The terminal console (feature `console`).
 #[cfg(feature = "console")]
 pub use taskfab_console as console;

@@ -46,3 +46,33 @@ Rust version, a change of the protocol (its minor version), a migration of the
   errors, and an audit of mutating calls and refusals (aggregated per minute) to an
   `AuditSink`, such as `FileAuditSink`. gRPC-Web and CORS on the same endpoint (feature
   `web`, on by default).
+- `taskfab-server`: a connection idle for `ServerLimits::idle_timeout` (10 minutes by default)
+  is closed; a connection with a call or a stream open is never idle. The server certificate
+  comes from a `CertificateSource`, read at each handshake, so that a renewed certificate is
+  served without a restart; `ServerCertificate::from_pem` and `from_pem_files` refuse a key
+  that does not match its certificate, and `TlsConfig::from_source` takes the source. The
+  calls still running when the grace of a shutdown ends are cut.
+- `taskfab-server`: the errors in the trigger of `CreateSchedule` and `UpdateSchedule` are
+  answered `InvalidSchedule`, as the engine answers them (`InvalidParams` for the
+  parameters).
+- `taskfab-protocol`: `request::build`, the request message of each call from the
+  `taskfab-api` values.
+- `taskfab-client`: `Client`, an `EngineApi` over gRPC, so that a remote engine is used as a
+  local one. Endpoints `https://`, `http://` (loopback only), `unix:` and in-process; TLS 1.3
+  with the same post-quantum policy as the server, the system roots or a given CA, an
+  optional client certificate, and a bearer token from a private file (read again once when
+  the server refuses it, for a rotation) or from an environment variable
+  (`ClientError::TokenEnv` when it is unset). The client connects lazily, checks the
+  server's major protocol version (`ConnectionErrorKind::Incompatible`), reports its
+  `ConnectionState`, and reconnects in the background with a backoff from 0.5 to 30
+  seconds; an untrusted server certificate or a refused identity fails it until
+  `reconnect`. Reads are retried at most 5 times on `Unavailable`, never on
+  `ShuttingDown`; a submission without an idempotency key gets one from the client, so that
+  it is retried without running twice; a wait is resumed with its remaining time across a
+  reconnection. A snapshot is read again whole if its stream is cut, and a subscription ends
+  with its connection.
+- `taskfab`: the `server` and `client` features re-export `taskfab-server` and
+  `taskfab-client`.
+- The engine conformance suite (`taskfab_core::testing::conformance`) passes through the
+  network, with a client and a server over a real connection; its cases may each set their
+  own time limit.
