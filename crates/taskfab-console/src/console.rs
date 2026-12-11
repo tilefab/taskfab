@@ -30,9 +30,6 @@ use crate::complete::{Complete, Hint, StateSource};
 use crate::display::{self, clean, event_line, log_line, short, status_row};
 use crate::ops::{self, Confirmed, Ctx, Next, Op};
 
-/// The answer to `key=?` until the terminal layer can read a line without echo.
-pub(crate) const NO_SECRET_PROMPT: &str = "a secret cannot be asked for here yet: the terminal layer has no input without echo; give the parameter another way";
-
 /// The grace of `shutdown` without `--drain`.
 const DEFAULT_DRAIN: Duration = Duration::from_secs(30);
 
@@ -231,6 +228,8 @@ impl Console {
                 zone: TimeZone::try_system().unwrap_or(TimeZone::UTC),
                 following: Arc::new(Mutex::new(None)),
                 reconnect: options.reconnect.clone(),
+                control: session.control(),
+                secret: Arc::new(Mutex::new(None)),
             },
             status: session.status(),
             session,
@@ -324,7 +323,7 @@ impl Runner {
                     None
                 }
                 Step::Done(next) => {
-                    self.busy = None;
+                    self.end_busy();
                     self.on_next(next);
                     None
                 }
@@ -343,7 +342,7 @@ impl Runner {
             }
         };
         // An operation still running ends with the console.
-        self.busy = None;
+        self.end_busy();
         self.logs = None;
         let _ = self.session.finish(Some(&message)).await;
     }
@@ -489,7 +488,7 @@ impl Runner {
                 if self.pending.take().is_some() {
                     self.prompt.clear();
                     self.ctx.say("not confirmed: nothing done");
-                } else if self.busy.take().is_some() {
+                } else if self.end_busy() {
                     let following = self
                         .ctx
                         .following
@@ -508,10 +507,47 @@ impl Runner {
                 }
                 None
             }
+            Ok(SessionEvent::Secret(secret)) => {
+                self.answer_secret(Some(secret.into_string()));
+                None
+            }
+            Ok(SessionEvent::SecretCancelled) => {
+                self.answer_secret(None);
+                None
+            }
             Ok(SessionEvent::Eof) => Some("bye".to_owned()),
             Ok(_) => None,
             Err(e) => Some(format!("the terminal failed: {e}")),
         }
+    }
+
+    /// Hands the secret typed (or `None`: abandoned) to the operation that asked for it.
+    fn answer_secret(&self, answer: Option<String>) {
+        let waiting = self
+            .ctx
+            .secret
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .take();
+        if let Some(tx) = waiting {
+            // The operation may be gone: nobody to tell.
+            let _ = tx.send(answer);
+        }
+    }
+
+    /// Ends the operation in progress; a secret it was asking for is abandoned.
+    fn end_busy(&mut self) -> bool {
+        let ended = self.busy.take().is_some();
+        let waiting = self
+            .ctx
+            .secret
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .take();
+        if waiting.is_some() {
+            self.session.cancel_secret();
+        }
+        ended
     }
 
     /// Whether a command line holds a secret value: then it is never recorded.

@@ -45,6 +45,18 @@ impl TaskHandler for Succeed {
     }
 }
 
+/// Accepts one password, and never shows it.
+struct Login;
+#[async_trait]
+impl TaskHandler for Login {
+    async fn run(&self, _: RunContext, params: Value) -> Result<Output, TaskError> {
+        match params.get("password").and_then(Value::as_str) {
+            Some("hunter2" | "letmein") => Ok(Output::summary("password accepted")),
+            _ => Err(TaskError::permanent("wrong password")),
+        }
+    }
+}
+
 /// Logs a warning holding control characters, a bidirectional override and a line break.
 struct Noisy;
 #[async_trait]
@@ -78,7 +90,7 @@ async fn engine(gate: &Arc<Semaphore>) -> Engine {
         .task(TaskSpec::new("ok", Succeed).description("Succeeds at once"))
         .task(TaskSpec::new("noisy", Noisy))
         .task(TaskSpec::new("hold", Hold(gate.clone())))
-        .task(TaskSpec::new("login", Succeed).params_schema_json(json!({
+        .task(TaskSpec::new("login", Login).params_schema_json(json!({
             "type": "object",
             "properties": {
                 "user": {"type": "string"},
@@ -387,13 +399,51 @@ async fn a_secret_never_reaches_the_history() {
     // `key=?` is only for a secret, and asks for it.
     screen.command("run login user=?").await;
     screen.expect("user is not a secret").await;
-    screen.command("run login password=?").await;
-    screen.expect("a secret cannot be asked for here yet").await;
     screen.command("quit").await;
     screen.ended().await;
     let history = std::fs::read_to_string(&path).unwrap_or_default();
     assert!(history.contains("run ok --wait"), "{history}");
     assert!(!history.contains("hunter2"), "{history}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_secret_is_asked_for_masked() {
+    let gate = Arc::new(Semaphore::new(0));
+    let engine = engine(&gate).await;
+    let path = history_file("ask");
+    let screen = Screen::open(engine.api(), ConsoleOptions::default().history(&path)).await;
+    screen.command("run login user=me password=? --wait").await;
+    // Typed once the prompt asks for it: keys typed before go to the normal line.
+    screen.expect("password (secret) ›").await;
+    screen.type_line("letmein");
+    screen.expect("password accepted").await;
+
+    // Ctrl+C gives up: nothing is submitted.
+    screen.command("run login password=?").await;
+    screen.expect_count("password (secret) ›", 2).await;
+    screen.ctrl('c');
+    screen
+        .expect("no value given for password: nothing done")
+        .await;
+
+    // A schedule too; then the prompt is back with the line typed before.
+    screen
+        .command("schedule create login --every 1h --name nightly-login password=?")
+        .await;
+    screen.expect_count("password (secret) ›", 3).await;
+    screen.type_line("letmein");
+    screen.expect("created; ").await;
+
+    let shown = screen.text();
+    assert!(!shown.contains("letmein"), "{shown}");
+    screen.command("quit").await;
+    screen.ended().await;
+    let history = std::fs::read_to_string(&path).unwrap_or_default();
+    assert!(
+        history.contains("run login user=me password=? --wait"),
+        "{history}"
+    );
+    assert!(!history.contains("letmein"), "{history}");
 }
 
 #[tokio::test(flavor = "multi_thread")]

@@ -17,7 +17,8 @@ use taskfab_api::{
     Trigger, TriggerOutcome,
 };
 use taskfab_mirror::{Mirror, MirrorState};
-use tilefab::{Color, Line, Modifier, SessionWriter, Span, Style};
+use tilefab::{Color, Line, Mask, Modifier, SessionControl, SessionWriter, Span, Style};
+use tokio::sync::oneshot;
 use tokio_stream::StreamExt;
 
 use crate::Reconnect;
@@ -65,7 +66,14 @@ pub(crate) struct Ctx {
     /// The run a foreground operation follows, for the message of Ctrl+C.
     pub(crate) following: Arc<Mutex<Option<RunId>>>,
     pub(crate) reconnect: Option<Arc<dyn Reconnect>>,
+    /// The prompt line, to ask for a secret.
+    pub(crate) control: SessionControl,
+    /// Where the console sends the secret asked for, or `None` when it was abandoned.
+    pub(crate) secret: SecretSlot,
 }
+
+/// The answer awaited for a secret, if one is being asked for.
+pub(crate) type SecretSlot = Arc<Mutex<Option<oneshot::Sender<Option<String>>>>>;
 
 /// How long `--wait` waits without `--timeout`.
 const FOREVER: Duration = Duration::from_secs(100 * 365 * 24 * 3600);
@@ -83,6 +91,47 @@ impl Ctx {
 
     pub(crate) fn error(&self, text: impl Into<String>) {
         self.lines(vec![Line::styled(text.into(), Style::new().fg(Color::Red))]);
+    }
+
+    /// Asks for the secret parameter `key` on the prompt line, without echo; `None` when the
+    /// user gives up.
+    async fn ask_secret(&self, key: &str) -> Option<String> {
+        let (tx, rx) = oneshot::channel();
+        *self.secret.lock().unwrap_or_else(PoisonError::into_inner) = Some(tx);
+        let prompt = Line::styled(
+            format!("{} (secret) › ", clean(key)),
+            Style::new().fg(Color::Yellow),
+        );
+        self.control.ask_secret(prompt, Mask::Hidden);
+        rx.await.ok().flatten()
+    }
+
+    /// Asks for each `key=?` of `converted` and adds the answers to its parameters; `None`
+    /// (with a message) when one is abandoned or invalid.
+    async fn fill_secrets(
+        &self,
+        schema: Option<&Value>,
+        converted: params::Converted,
+    ) -> Option<Value> {
+        let mut value = converted.value;
+        for key in &converted.asks {
+            let Some(text) = self.ask_secret(key).await else {
+                self.say(format!("no value given for {}: nothing done", clean(key)));
+                return None;
+            };
+            match params::secret_value(schema, key, &text) {
+                Ok(v) => {
+                    if let Value::Object(object) = &mut value {
+                        object.insert(key.clone(), v);
+                    }
+                }
+                Err(e) => {
+                    self.error(e);
+                    return None;
+                }
+            }
+        }
+        Some(value)
     }
 
     fn api_error(&self, error: &ApiError) {
@@ -275,16 +324,15 @@ pub(crate) async fn run(ctx: Ctx, args: RunArgs) -> Next {
             return Next::Done;
         }
     };
-    let params = match params::convert(schema.as_ref(), &args.params) {
-        Ok(c) if !c.asks.is_empty() => {
-            ctx.error(crate::console::NO_SECRET_PROMPT);
-            return Next::Done;
-        }
-        Ok(c) => c.value,
+    let converted = match params::convert(schema.as_ref(), &args.params) {
+        Ok(c) => c,
         Err(e) => {
             ctx.error(e);
             return Next::Done;
         }
+    };
+    let Some(params) = ctx.fill_secrets(schema.as_ref(), converted).await else {
+        return Next::Done;
     };
     let mut options = SubmitOptions::default();
     if let Some(p) = args.priority {
@@ -886,15 +934,14 @@ pub(crate) async fn schedule_create(ctx: Ctx, args: ScheduleArgs) -> Next {
             return Next::Done;
         }
     };
-    if !converted.asks.is_empty() {
-        ctx.error(crate::console::NO_SECRET_PROMPT);
-        return Next::Done;
-    }
     let Some(trigger) = args.trigger.as_ref() else {
         ctx.error("give one of --cron, --every and --at");
         return Next::Done;
     };
-    let mut spec = ScheduleSpec::new(task, trigger_of(&ctx, trigger)).params(converted.value);
+    let Some(params) = ctx.fill_secrets(schema.as_ref(), converted).await else {
+        return Next::Done;
+    };
+    let mut spec = ScheduleSpec::new(task, trigger_of(&ctx, trigger)).params(params);
     if let Some(name) = args.name {
         spec = spec.name(name);
     }
@@ -946,17 +993,17 @@ pub(crate) async fn schedule_update(ctx: Ctx, args: ScheduleArgs) -> Next {
                 return Next::Done;
             }
         };
-        match params::convert(schema.as_ref(), pairs) {
-            Ok(c) if !c.asks.is_empty() => {
-                ctx.error(crate::console::NO_SECRET_PROMPT);
-                return Next::Done;
-            }
-            Ok(c) => update = update.params(c.value),
+        let converted = match params::convert(schema.as_ref(), pairs) {
+            Ok(c) => c,
             Err(e) => {
                 ctx.error(e);
                 return Next::Done;
             }
-        }
+        };
+        let Some(params) = ctx.fill_secrets(schema.as_ref(), converted).await else {
+            return Next::Done;
+        };
+        update = update.params(params);
     }
     if let Some(t) = &args.trigger {
         update = update.trigger(trigger_of(&ctx, t));

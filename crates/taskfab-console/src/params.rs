@@ -73,6 +73,18 @@ fn convert_one(key: &str, text: &str, property: Option<&Value>) -> Result<Value,
     Err(invalid(&types.join(" or ")))
 }
 
+/// Converts the secret typed for `key=?`, as `convert` converts a value. The error never
+/// quotes the text typed.
+pub(crate) fn secret_value(schema: Option<&Value>, key: &str, text: &str) -> Result<Value, String> {
+    let property = property(schema, key);
+    convert_one(key, text, property).map_err(|_| {
+        format!(
+            "invalid value for {key}: the value typed is not {}",
+            types(property).join(" or ")
+        )
+    })
+}
+
 /// Converts `key=value` pairs with `schema`. `key=?` is accepted only for a secret
 /// (`writeOnly`) property; its value is left out, to be asked.
 pub(crate) fn convert(
@@ -243,6 +255,14 @@ mod tests {
         assert_eq!(c.asks, vec!["password"]);
         assert_eq!(c.value, json!({"db": "x"}));
         assert!(convert(Some(&s), &pairs(&[("db", "?")])).is_err());
+        // The value typed for `key=?`: converted, and never quoted in an error.
+        assert_eq!(
+            secret_value(Some(&s), "password", "hunter2").unwrap(),
+            json!("hunter2")
+        );
+        let e = secret_value(Some(&s), "count", "hunter2").unwrap_err();
+        assert!(!e.contains("hunter2"), "{e}");
+        assert!(e.contains("count"), "{e}");
     }
 
     #[test]
