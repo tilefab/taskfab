@@ -76,3 +76,16 @@ Rust version, a change of the protocol (its minor version), a migration of the
 - The engine conformance suite (`taskfab_core::testing::conformance`) passes through the
   network, with a client and a server over a real connection; its cases may each set their
   own time limit.
+- `taskfab-console`: plain mode, `Console::plain(api, writer, PlainOptions)`, the journal
+  of an engine into any writer (a file, a pipe), from a dedicated subscription: in text (the
+  console's lines, with the time in RFC 3339) or in JSON Lines (`PlainFormat::Jsonl`), with
+  the runs' logs at a chosen level. It starts with a `start` record (the engine's info and
+  the snapshot's cursor), writes every gap with its cursors (`lagged`, `resync`), never a
+  heartbeat, and ends when the engine stops, with the first write error, or after an
+  `error` record (`PlainError`; a failed connection writes `code: "connection"` and its
+  kind). JSON Lines write the characters a terminal could act on (C1 controls, DEL,
+  bidirectional formatting) as `\uXXXX` escapes. The JSON Schema of version 1 is
+  `crates/taskfab-console/schema/jsonl-v1.schema.json`, checked by tests with golden files.
+- `taskfab-api`: in the JSON Lines, the field `skipped_reason` of `schedule_fired` is named
+  `skipped`, as in the protocol; a `taskfab-protocol` test checks that every event kind and
+  payload field has the same name in both.

@@ -221,8 +221,9 @@ pub enum EventPayload {
         /// The run it created; absent when skipped.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         run_id: Option<RunId>,
-        /// Why it was skipped; absent when it created a run.
-        #[serde(default, skip_serializing_if = "Option::is_none")]
+        /// Why it was skipped; absent when it created a run. Named `skipped` in the JSON
+        /// Lines, as in the protocol.
+        #[serde(rename = "skipped", default, skip_serializing_if = "Option::is_none")]
         skipped_reason: Option<SkipReason>,
         /// The schedule after the fire.
         summary: ScheduleSummary,
