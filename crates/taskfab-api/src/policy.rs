@@ -323,6 +323,21 @@ impl ExecutionPolicy {
         if self.timeout == Some(Duration::ZERO) {
             return Err("timeout: must be longer than zero".to_owned());
         }
+        for (setting, value) in [
+            ("timeout", self.timeout),
+            ("cancel_grace", Some(self.cancel_grace)),
+            ("queue_timeout", self.queue_timeout),
+        ] {
+            if let Some(d) = value
+                && !crate::limits::duration_in_range(d)
+            {
+                return Err(format!(
+                    "{setting}: {} s is over the longest duration, {} s",
+                    d.as_secs(),
+                    crate::limits::LONGEST_DURATION.as_secs()
+                ));
+            }
+        }
         Ok(())
     }
 }
@@ -330,6 +345,20 @@ impl ExecutionPolicy {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn durations_over_the_longest_a_message_holds_are_refused() {
+        let too_long = crate::limits::LONGEST_DURATION + Duration::from_secs(1);
+        let mut policy = ExecutionPolicy {
+            queue_timeout: Some(too_long),
+            ..ExecutionPolicy::default()
+        };
+        assert!(policy.validate().unwrap_err().starts_with("queue_timeout"));
+        policy.queue_timeout = Some(crate::limits::LONGEST_DURATION);
+        assert_eq!(policy.validate(), Ok(()));
+        policy.cancel_grace = too_long;
+        assert!(policy.validate().unwrap_err().starts_with("cancel_grace"));
+    }
 
     #[test]
     fn exponential_delays_grow_and_are_capped() {

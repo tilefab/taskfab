@@ -1,0 +1,33 @@
+[package]
+name = "taskfab-fuzz"
+version = "0.0.0"
+edition = "2024"
+publish = false
+license = "MIT OR Apache-2.0"
+description = "Fuzz targets of taskfab (cargo fuzz, nightly): the protocol messages and the JSON parameters a server receives."
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+libfuzzer-sys = "0.4"
+prost = "0.14"
+taskfab-api = { path = "../crates/taskfab-api" }
+taskfab-protocol = { path = "../crates/taskfab-protocol" }
+
+[[bin]]
+name = "requests"
+path = "fuzz_targets/requests.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "json_params"
+path = "fuzz_targets/json_params.rs"
+test = false
+doc = false
+bench = false
+
+# Not a member of the taskfab workspace: it builds with nightly only.
+[workspace]

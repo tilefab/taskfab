@@ -1,0 +1,18 @@
+# buf configuration of the taskfab protocol (TRANSPORT §3.1, §9): `buf lint` checks the
+# style of the .proto files, `buf breaking` that `taskfab.v1` changes are additive only.
+version: v2
+modules:
+  - path: crates/taskfab-protocol/proto
+lint:
+  use:
+    - STANDARD
+  except:
+    # Each RPC returns the engine type it carries (`Info`, `Run`, `Schedule`), as the
+    # engine API does, and several RPCs return the same one.
+    - RPC_REQUEST_RESPONSE_UNIQUE
+    - RPC_RESPONSE_STANDARD_NAME
+    # The service is named `Engine`, as the API it carries.
+    - SERVICE_SUFFIX
+breaking:
+  use:
+    - WIRE_JSON

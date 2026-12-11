@@ -408,6 +408,39 @@ pub struct RunSummary {
     pub error: Option<String>,
 }
 
+impl RunSummary {
+    /// The summary of a run in `state`, before its first attempt; the other fields are set
+    /// afterwards. Used by a transport that rebuilds a summary from its message.
+    pub fn new(
+        id: RunId,
+        task: TaskName,
+        actor: impl Into<String>,
+        origin: Origin,
+        priority: Priority,
+        state: RunState,
+        created: Timestamp,
+    ) -> Self {
+        Self {
+            id,
+            task,
+            actor: actor.into(),
+            origin,
+            priority,
+            state,
+            attempt: 0,
+            consumed_attempts: 0,
+            created,
+            started: None,
+            finished: None,
+            not_before: None,
+            after: None,
+            output_summary: None,
+            progress: None,
+            error: None,
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

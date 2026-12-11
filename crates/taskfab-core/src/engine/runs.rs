@@ -186,6 +186,11 @@ impl Inner {
         }
         let now = self.now();
         if let Some(nb) = options.not_before
+            && !limits::time_in_range(nb)
+        {
+            return Err(ApiError::invalid_params("", "not_before is before year 1"));
+        }
+        if let Some(nb) = options.not_before
             && nb > clock::add(now, limits::MAX_NOT_BEFORE)
         {
             return Err(ApiError::invalid_params(

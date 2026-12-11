@@ -132,6 +132,7 @@ where
         true => output_bounds,
         true => schedule_methods,
         true => schedule_errors,
+        true => values_out_of_range,
         true => schedule_limit,
         true => schedules_fire,
         true => queue_full,
@@ -1430,6 +1431,60 @@ async fn schedule_methods(f: &Fixture) -> Result<(), String> {
             .await,
         "not_found",
         "update",
+    )?;
+    Ok(())
+}
+
+/// Instants before year 1 and durations over the longest a protobuf message holds are
+/// refused where they enter the API, so that every value converts exactly (TRN-021).
+async fn values_out_of_range(f: &Fixture) -> Result<(), String> {
+    let succeed = name("succeed")?;
+    let ancient = Timestamp::MIN;
+    err(
+        f.api
+            .submit(
+                &f.cx,
+                &succeed,
+                json!({}),
+                SubmitOptions::new().not_before(ancient),
+            )
+            .await,
+        "invalid_params",
+        "not_before before year 1",
+    )?;
+    err(
+        f.api
+            .list_runs(
+                &f.cx,
+                RunFilter::new().created(taskfab_api::TimeRange::new(Some(ancient), None)),
+                PageRequest::default(),
+            )
+            .await,
+        "invalid_params",
+        "a time range before year 1",
+    )?;
+    let create = |spec: ScheduleSpec| f.api.create_schedule(&f.cx, spec);
+    let too_long = limits::LONGEST_DURATION + Duration::from_secs(1);
+    err(
+        create(ScheduleSpec::new(succeed.clone(), Trigger::every(too_long))).await,
+        "invalid_schedule",
+        "a period over the longest duration",
+    )?;
+    let mut early = Trigger::every(Duration::from_secs(60));
+    if let Trigger::Interval { start, .. } = &mut early {
+        *start = Some(ancient);
+    }
+    err(
+        create(ScheduleSpec::new(succeed.clone(), early)).await,
+        "invalid_schedule",
+        "an interval starting before year 1",
+    )?;
+    let mut jittery = ScheduleSpec::new(succeed, Trigger::every(Duration::from_secs(60)));
+    jittery.jitter = Some(too_long);
+    err(
+        create(jittery).await,
+        "invalid_schedule",
+        "a jitter over the longest duration",
     )?;
     Ok(())
 }
