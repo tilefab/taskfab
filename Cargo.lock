@@ -2178,9 +2178,9 @@ dependencies = [
 
 [[package]]
 name = "tilefab"
-version = "0.1.4"
+version = "0.1.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "34b341fd5e6e315f0d9742dc29a9bfc10ac62a9f200ca4da6e7e36292b595f72"
+checksum = "4cc3dd19a91d3fbcf849cb6c2a1ded717150807bd03124251b9934f4521ac67b"
 dependencies = [
  "crossterm",
  "tilefab-core",
@@ -2202,9 +2202,9 @@ dependencies = [
 
 [[package]]
 name = "tilefab-input"
-version = "0.1.5"
+version = "0.1.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "2a6f2c2e1a582733c722fb1b483a5de365e2a0a1d12e04988251bb9bee5a5e1f"
+checksum = "6682807ca25769152fe9949f48123975efa4715e48488e4f0347934be4b65657"
 dependencies = [
  "crossterm",
  "libc",
@@ -2214,9 +2214,9 @@ dependencies = [
 
 [[package]]
 name = "tilefab-session"
-version = "0.1.7"
+version = "0.1.8"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "3f24b7e7857e9ffadf59c5aae9237e6f18965c7b3b929dae65e8dd96020a6e1e"
+checksum = "d705b6373d10bd6839b7df4c83b55e11d9309e19260249c0ba12748096ea7078"
 dependencies = [
  "crossterm",
  "tilefab-core",
