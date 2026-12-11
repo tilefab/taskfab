@@ -112,7 +112,7 @@ impl Activity {
         )
     }
 
-    fn close(&self) {
+    pub(crate) fn close(&self) {
         self.closed.store(true, Ordering::SeqCst);
         if let Some(waker) = self
             .reader

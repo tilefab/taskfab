@@ -19,7 +19,7 @@ use crate::auth::identity::cert_identity;
 use crate::auth::roles::RoleMap;
 use crate::auth::tokens::TokenStore;
 use crate::auth::{AuthState, AuthTables, CertField};
-use crate::conn::{Activity, Conn, PeerInfo, Transport};
+use crate::conn::{Conn, PeerInfo, Transport};
 use crate::error::ServerError;
 use crate::limits::{Budgets, Pool, ServerLimits};
 use crate::service::{EngineService, Shared};
@@ -444,7 +444,7 @@ impl ServerHandle {
             transport: Transport::Memory,
             cert: None,
             slot: Arc::new(slot),
-            activity: Activity::watch(self.shared.budgets.idle_timeout()),
+            activity: self.shared.budgets.activity(),
         };
         self.incoming
             .send(Ok(Conn::memory(server, info)))
@@ -463,6 +463,9 @@ impl ServerHandle {
         if let Some(serve) = self.serve.take() {
             let abort = serve.abort_handle();
             if tokio::time::timeout(grace, serve).await.is_err() {
+                // Each connection is served by a task of its own: close them, so that the
+                // calls still in progress are cut.
+                self.shared.budgets.close_all();
                 abort.abort();
             }
         }
@@ -520,7 +523,7 @@ async fn accept_tcp(
                     transport: Transport::Loopback,
                     cert: None,
                     slot,
-                    activity: Activity::watch(budgets.idle_timeout()),
+                    activity: budgets.activity(),
                 };
                 if incoming.send(Ok(Conn::tcp(stream, info))).await.is_err() {
                     break;
@@ -530,7 +533,7 @@ async fn accept_tcp(
                 let acceptor = acceptor.clone();
                 let field = *field;
                 let incoming = incoming.clone();
-                let idle = budgets.idle_timeout();
+                let budgets = Arc::clone(&budgets);
                 tokio::spawn(async move {
                     let accept = acceptor.accept(stream).into_fallible();
                     let tls = match tokio::time::timeout(handshake, accept).await {
@@ -556,7 +559,7 @@ async fn accept_tcp(
                         transport: Transport::Tls,
                         cert,
                         slot,
-                        activity: Activity::watch(idle),
+                        activity: budgets.activity(),
                     };
                     let _ = incoming.send(Ok(Conn::tls(tls, info))).await;
                 });
@@ -678,7 +681,7 @@ mod unix {
                 transport: Transport::Unix(cred.uid()),
                 cert: None,
                 slot: Arc::new(slot),
-                activity: Activity::watch(budgets.idle_timeout()),
+                activity: budgets.activity(),
             };
             if incoming.send(Ok(Conn::unix(stream, info))).await.is_err() {
                 break;
