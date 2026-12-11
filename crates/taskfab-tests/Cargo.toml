@@ -19,6 +19,9 @@ rcgen.workspace = true
 serde_json.workspace = true
 tokio = { workspace = true, features = ["macros", "rt-multi-thread", "test-util"] }
 tokio-stream.workspace = true
+# A fake gRPC server that truncates snapshot streams.
+taskfab-protocol.workspace = true
+tonic = { workspace = true, features = ["router", "server"] }
 
 [lints]
 workspace = true

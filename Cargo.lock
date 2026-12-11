@@ -2377,8 +2377,10 @@ dependencies = [
  "serde_json",
  "taskfab",
  "taskfab-core",
+ "taskfab-protocol",
  "tokio",
  "tokio-stream",
+ "tonic",
 ]
 
 [[package]]
