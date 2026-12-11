@@ -20,7 +20,7 @@ use crate::audit::{AuditRecord, Auditor};
 use crate::auth::roles::Rights;
 use crate::auth::tokens::TokenCheck;
 use crate::auth::{AuthState, Identity, Rpc};
-use crate::conn::{PeerInfo, Transport};
+use crate::conn::{Busy, PeerInfo, Transport};
 use crate::limits::{Binding, Budgets, Exceeded, Guard, ServerLimits};
 
 /// The mark a gRPC-Web call carries in its extensions.
@@ -90,6 +90,8 @@ struct Caller {
     /// The name of the token that authenticated the call, if one did.
     token: Option<String>,
     cx: CallContext,
+    /// Keeps the connection from the idle timeout while the call or its stream lasts.
+    _busy: Arc<Busy>,
 }
 
 /// The bearer token of a call: `None` without an `authorization` header.
@@ -233,6 +235,7 @@ impl EngineService {
             rights,
             token: token_name,
             cx,
+            _busy: Arc::new(info.activity.begin()),
         })
     }
 
@@ -284,6 +287,10 @@ impl EngineService {
 
     fn invalid(e: ConvertError) -> Status {
         status::to_status(&e.into_invalid_params())
+    }
+
+    fn invalid_schedule(e: ConvertError) -> Status {
+        status::to_status(&e.into_invalid_schedule())
     }
 
     /// Audits a mutating call.
@@ -474,6 +481,9 @@ impl EngineService {
         let shared = Arc::clone(&self.shared);
         let mut shutdown = shared.shutdown.clone();
         tokio::spawn(async move {
+            // The whole caller, not only the fields the loop reads: it holds the stream's
+            // place in the connection's activity.
+            let caller = caller;
             let _guard = guard;
             let mut check = tokio::time::interval(shared.limits.stream_token_check);
             check.tick().await;
@@ -798,7 +808,7 @@ impl pb::engine_server::Engine for EngineService {
             .spec
             .as_ref()
             .map_or(0, |s| s.params_json.len());
-        let spec = request::create_schedule(req.into_inner()).map_err(Self::invalid)?;
+        let spec = request::create_schedule(req.into_inner()).map_err(Self::invalid_schedule)?;
         let task = spec.task.to_string();
         let (masked, secrets) = self.masked_params(&caller.cx, &task, &spec.params).await;
         let target = spec
@@ -834,7 +844,7 @@ impl pb::engine_server::Engine for EngineService {
             .and_then(|u| u.params_json.as_ref())
             .map(String::len);
         let (schedule, update) =
-            request::update_schedule(req.into_inner()).map_err(Self::invalid)?;
+            request::update_schedule(req.into_inner()).map_err(Self::invalid_schedule)?;
         let (masked, secrets) = match (&update.params, &update.task) {
             (Some(params), Some(task)) => {
                 let (m, s) = self.masked_params(&caller.cx, task.as_str(), params).await;

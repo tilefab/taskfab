@@ -2,7 +2,9 @@
 
 use std::collections::HashMap;
 use std::net::IpAddr;
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::{Arc, Mutex, MutexGuard, Weak};
+
+use crate::conn::Activity;
 use std::time::{Duration, Instant};
 
 /// The limits of a server. Every limit has a default; set the ones to change.
@@ -45,6 +47,8 @@ pub struct ServerLimits {
     pub submission_burst: u32,
     /// The TLS handshake: 10 s.
     pub handshake_timeout: Duration,
+    /// A connection without a call or stream is closed after: 10 min.
+    pub idle_timeout: Duration,
     /// How often the token of an open stream is checked again: every minute.
     pub stream_token_check: Duration,
     /// The audit sink's queue: 10 000 records.
@@ -74,6 +78,7 @@ impl Default for ServerLimits {
             submissions_per_second: 20,
             submission_burst: 100,
             handshake_timeout: Duration::from_secs(10),
+            idle_timeout: Duration::from_secs(600),
             stream_token_check: Duration::from_secs(60),
             audit_queue: 10_000,
             audit_counters: 10_000,
@@ -122,6 +127,13 @@ impl ServerLimits {
     pub fn submissions(mut self, per_second: u32, burst: u32) -> Self {
         self.submissions_per_second = per_second;
         self.submission_burst = burst;
+        self
+    }
+
+    /// Sets how long a connection without a call or stream stays open.
+    #[must_use]
+    pub fn idle_timeout(mut self, idle: Duration) -> Self {
+        self.idle_timeout = idle;
         self
     }
 
@@ -228,6 +240,8 @@ pub(crate) struct Exceeded(pub(crate) &'static str);
 pub(crate) struct Budgets {
     limits: ServerLimits,
     counts: Mutex<Counts>,
+    /// The open connections, to close those still open at the end of a shutdown.
+    live: Mutex<Vec<Weak<Activity>>>,
 }
 
 impl Budgets {
@@ -235,7 +249,34 @@ impl Budgets {
         Arc::new(Self {
             limits,
             counts: Mutex::new(Counts::default()),
+            live: Mutex::new(Vec::new()),
         })
+    }
+
+    /// The activity of a new connection: watched for the idle timeout, and closed by
+    /// [`Budgets::close_all`].
+    pub(crate) fn activity(&self) -> Arc<Activity> {
+        let activity = Activity::watch(self.limits.idle_timeout);
+        let mut live = self
+            .live
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        live.retain(|a| a.strong_count() > 0);
+        live.push(Arc::downgrade(&activity));
+        activity
+    }
+
+    /// Closes every open connection, its calls in progress cut.
+    pub(crate) fn close_all(&self) {
+        let live = std::mem::take(
+            &mut *self
+                .live
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner),
+        );
+        for activity in live.iter().filter_map(Weak::upgrade) {
+            activity.close();
+        }
     }
 
     fn lock(&self) -> MutexGuard<'_, Counts> {

@@ -14,15 +14,20 @@ taskfab-mirror.workspace = true
 taskfab-protocol.workspace = true
 async-trait.workspace = true
 fastrand.workspace = true
-hyper.workspace = true
+hyper-util.workspace = true
 rustls.workspace = true
+rustls-native-certs.workspace = true
+serde_json.workspace = true
 thiserror.workspace = true
-tokio = { workspace = true, features = ["rt", "sync", "time"] }
+tokio = { workspace = true, features = ["net", "rt", "sync", "time"] }
 tokio-rustls.workspace = true
 tokio-stream.workspace = true
-tonic = { workspace = true, features = ["channel", "tls-aws-lc"] }
+tonic = { workspace = true, features = ["channel"] }
 tower.workspace = true
 tracing.workspace = true
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["macros", "rt-multi-thread"] }
 
 [lints]
 workspace = true

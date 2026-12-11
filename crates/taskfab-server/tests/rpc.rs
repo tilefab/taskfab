@@ -719,3 +719,69 @@ async fn a_shutdown_ends_the_open_streams() {
         .unwrap()
         .unwrap();
 }
+
+#[tokio::test]
+async fn an_idle_connection_is_closed() {
+    let fake = Fake::new();
+    let ids = Identities::new();
+    let limits = ServerLimits::default().idle_timeout(Duration::from_millis(300));
+    let (handle, _) = memory_server(&fake, &ids, limits).await;
+
+    let mut idle = memory_client(&handle).await;
+    invoke(&mut idle, Rpc::GetInfo, &ids.observer, &fake)
+        .await
+        .unwrap();
+
+    // A connection with an open stream is not idle.
+    let mut busy = memory_client(&handle).await;
+    let mut stream = busy
+        .subscribe(subscribe_request(&fake, &ids.observer))
+        .await
+        .unwrap()
+        .into_inner();
+
+    tokio::time::sleep(Duration::from_millis(900)).await;
+    let status = invoke(&mut idle, Rpc::GetInfo, &ids.observer, &fake)
+        .await
+        .unwrap_err();
+    assert_eq!(status.code(), Code::Unavailable, "{status:?}");
+
+    fake.publish(1).await;
+    assert!(stream.message().await.unwrap().is_some());
+    invoke(&mut busy, Rpc::GetInfo, &ids.observer, &fake)
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
+async fn a_shutdown_cuts_the_calls_still_running_after_its_grace() {
+    let fake = Fake::new();
+    let ids = Identities::new();
+    let (handle, _) = memory_server(&fake, &ids, ServerLimits::default()).await;
+    let mut client = memory_client(&handle).await;
+    let run = fake.run.to_string();
+    let token = ids.observer.clone();
+    let waiting = tokio::spawn(async move {
+        client
+            .wait_run(with_token(
+                pb::WaitRunRequest {
+                    run_id: run,
+                    timeout: Some(prost_types::Duration {
+                        seconds: 5,
+                        nanos: 0,
+                    }),
+                },
+                &token,
+            ))
+            .await
+    });
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    let started = std::time::Instant::now();
+    handle.shutdown(Duration::from_millis(200)).await;
+    let result = tokio::time::timeout(Duration::from_secs(2), waiting)
+        .await
+        .expect("the call was cut")
+        .unwrap();
+    assert!(result.is_err(), "{result:?}");
+    assert!(started.elapsed() < Duration::from_secs(2));
+}

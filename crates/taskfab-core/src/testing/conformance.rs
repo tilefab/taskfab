@@ -44,6 +44,9 @@ pub const CODE_SCHEDULE: &str = "conformance-code";
 const SECRET: &str = "conformance-secret-value";
 /// How long a case may take, in real time.
 const CASE_TIMEOUT: Duration = Duration::from_secs(30);
+/// How long a case of calls refused with `Unavailable` may take: through a client, each of
+/// them is retried for about 15 s before the error comes back (CLIENT §2.2).
+const UNAVAILABLE_CASE_TIMEOUT: Duration = Duration::from_secs(120);
 /// How long a case waits for a condition, in real time.
 const WAIT_LIMIT: Duration = Duration::from_secs(10);
 
@@ -96,11 +99,21 @@ where
 {
     install_log_layer();
     let mut report = Report::default();
+    // The time limit of a case: its own, or `CASE_TIMEOUT`.
+    macro_rules! limit {
+        () => {
+            CASE_TIMEOUT
+        };
+        ($limit:expr) => {
+            $limit
+        };
+    }
     macro_rules! cases {
-        ($($start:expr => $case:ident),* $(,)?) => {$(
+        ($($start:expr => $case:ident $(within $limit:expr)?),* $(,)?) => {$(
+            let limit = limit!($($limit)?);
             let outcome = match Fixture::new(&wrap, $start).await {
                 Ok(fixture) => {
-                    let outcome = tokio::time::timeout(CASE_TIMEOUT, $case(&fixture))
+                    let outcome = tokio::time::timeout(limit, $case(&fixture))
                         .await
                         .unwrap_or_else(|_| Err("the case did not end in time".to_owned()));
                     fixture.close().await;
@@ -139,7 +152,7 @@ where
         true => store_outage,
         true => subscription_limit,
         true => shutdown,
-        false => before_start,
+        false => before_start within UNAVAILABLE_CASE_TIMEOUT,
     }
     report
 }

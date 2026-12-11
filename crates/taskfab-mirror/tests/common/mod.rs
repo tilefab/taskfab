@@ -104,7 +104,10 @@ pub fn engine_with(
             .name("hourly".try_into().unwrap())
             .enabled(false),
         )
-        .heartbeat(Duration::from_millis(20));
+        .heartbeat(Duration::from_millis(20))
+        // More than the runs a test starts: the default (CPUs × 2) would leave a run
+        // queued behind held ones on a small machine, and the engine never quiet.
+        .max_running(64);
     configure(builder).build().unwrap()
 }
 
