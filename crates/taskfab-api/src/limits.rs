@@ -5,6 +5,24 @@
 
 use std::time::Duration;
 
+use jiff::Timestamp;
+
+/// The earliest instant the API exchanges: 0001-01-01T00:00:00Z, the earliest a
+/// `google.protobuf.Timestamp` holds (TRANSPORT §3.2). The latest is `Timestamp::MAX`.
+pub const EARLIEST_TIME: Timestamp = Timestamp::constant(-62_135_596_800, 0);
+/// The longest duration the API exchanges: the maximum of a `google.protobuf.Duration`.
+pub const LONGEST_DURATION: Duration = Duration::new(315_576_000_000, 999_999_999);
+
+/// Whether `t` is within the range of instants the API exchanges.
+pub fn time_in_range(t: Timestamp) -> bool {
+    t >= EARLIEST_TIME
+}
+
+/// Whether `d` is within the range of durations the API exchanges.
+pub fn duration_in_range(d: Duration) -> bool {
+    d <= LONGEST_DURATION
+}
+
 /// Output summary, progress message, `RunRetrying` and `RunSummary` errors, cancellation
 /// reason: 256 bytes of UTF-8.
 pub const SHORT_TEXT_BYTES: usize = 256;

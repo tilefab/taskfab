@@ -89,6 +89,17 @@ impl EngineApi for LocalApi {
         page: PageRequest,
     ) -> ApiResult<Page<RunSummary>> {
         self.check_read()?;
+        if let Some(range) = &filter.created
+            && [range.from, range.to]
+                .into_iter()
+                .flatten()
+                .any(|t| !taskfab_api::limits::time_in_range(t))
+        {
+            return Err(ApiError::invalid_params(
+                "/created",
+                "the time range starts or ends before year 1",
+            ));
+        }
         let suffix = filter
             .parsed_suffix()
             .map_err(|e| ApiError::invalid_params("/id_suffix", e.to_string()))?;

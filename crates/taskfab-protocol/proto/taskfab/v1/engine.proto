@@ -1,0 +1,962 @@
+// The taskfab protocol, version 1.
+//
+// One service, `Engine`, carries the whole engine API: every RPC is one method of the Rust
+// trait `taskfab_api::EngineApi`, every message one of its types. The server adds
+// authentication, authorization and limits, and no engine behavior.
+//
+// Rules of the package:
+// - Changes within `taskfab.v1` are additive only: new RPCs, new fields, new enum values.
+//   A field number is never reused; a removed field is `reserved`.
+// - Every enum starts with `*_UNSPECIFIED = 0`. A client shows an unknown value as
+//   "unknown" and never fails on it. Where a field is optional in the engine API, the
+//   `UNSPECIFIED` value means "absent".
+// - Ids are strings in the canonical UUID form (`0190c5d2-…`), lowercase.
+// - Parameters and output data are JSON text: JSON Schema validates them, and every
+//   language reads JSON.
+// - Instants are `google.protobuf.Timestamp`, from 0001-01-01T00:00:00Z on; durations are
+//   `google.protobuf.Duration`, never negative. A value outside these ranges is refused.
+// - No RPC streams from the client: every RPC is usable through gRPC-Web from a browser.
+// - Errors are gRPC statuses. A status raised by the engine carries a
+//   `google.rpc.ErrorInfo` in its details, with `domain` = "taskfab", `reason` = the
+//   engine's stable error code (`unknown_task`, `invalid_params`, …) and, in `metadata`,
+//   the fields of that error (`run`, `task`, `target`, …). `invalid_params` also carries a
+//   `google.rpc.BadRequest` with one field violation per problem (a JSON Pointer into the
+//   parameters and a message). A status without an `ErrorInfo` comes from the server
+//   itself (a limit, authentication, an internal error).
+
+syntax = "proto3";
+
+package taskfab.v1;
+
+import "google/protobuf/duration.proto";
+import "google/protobuf/timestamp.proto";
+
+// The engine API.
+service Engine {
+  // The engine's description, with the caller's identity and roles as the server
+  // established them, the protocol version and the server's limits.
+  rpc GetInfo(GetInfoRequest) returns (Info);
+  // The tasks the engine can run.
+  rpc GetCatalogue(GetCatalogueRequest) returns (Catalogue);
+
+  // Submits a run of a task. Set an idempotency key (a random UUID per user action), so
+  // that a retry after a network error is safe.
+  rpc SubmitRun(SubmitRunRequest) returns (SubmitRunResponse);
+  // Asks a run to stop. A waiting run is cancelled at once; a running one is asked to stop
+  // within its task's cancel grace.
+  rpc CancelRun(CancelRunRequest) returns (CancelRunResponse);
+  // A run in full: parameters (secrets masked), attempts, output.
+  rpc GetRun(GetRunRequest) returns (Run);
+  // A page of run summaries, newest first.
+  rpc ListRuns(ListRunsRequest) returns (ListRunsResponse);
+  // Waits until a run is finished, or until the timeout (`DEADLINE_EXCEEDED`).
+  rpc WaitRun(WaitRunRequest) returns (Run);
+  // A page of the log of one attempt of a run.
+  rpc GetRunLogs(GetRunLogsRequest) returns (GetRunLogsResponse);
+
+  // Every schedule, without parameters.
+  rpc ListSchedules(ListSchedulesRequest) returns (ListSchedulesResponse);
+  // One schedule in full.
+  rpc GetSchedule(GetScheduleRequest) returns (Schedule);
+  // Creates a runtime schedule.
+  rpc CreateSchedule(CreateScheduleRequest) returns (Schedule);
+  // Changes a runtime schedule; a schedule defined in code is read only.
+  rpc UpdateSchedule(UpdateScheduleRequest) returns (Schedule);
+  // Removes a runtime schedule.
+  rpc DeleteSchedule(DeleteScheduleRequest) returns (DeleteScheduleResponse);
+  // Stops a schedule's fires until it is resumed.
+  rpc PauseSchedule(PauseScheduleRequest) returns (Schedule);
+  // Resumes a paused schedule.
+  rpc ResumeSchedule(ResumeScheduleRequest) returns (Schedule);
+  // Fires a schedule now, under its overlap policy.
+  rpc TriggerSchedule(TriggerScheduleRequest) returns (TriggerScheduleResponse);
+
+  // The engine's state at one position of its event stream, in chunks. The first chunk
+  // carries the engine info and the cursor, the last one is marked `last`; a stream that
+  // ends without a `last` chunk is incomplete and must be discarded.
+  rpc GetSnapshot(GetSnapshotRequest) returns (stream SnapshotChunk);
+  // The engine's events from a cursor (or from now), with heartbeats. A cursor of another
+  // engine instance, or one too old, is answered with `OUT_OF_RANGE`: take a new snapshot.
+  rpc Subscribe(SubscribeRequest) returns (stream EventMessage);
+
+  // Stops the engine.
+  rpc Shutdown(ShutdownRequest) returns (ShutdownResponse);
+}
+
+// ---------------------------------------------------------------------------------------
+// Identifiers and cursors
+
+// A schedule, designated by its id or by its name.
+message ScheduleRef {
+  oneof schedule {
+    // The schedule's id.
+    string id = 1;
+    // The schedule's name.
+    string name = 2;
+  }
+}
+
+// A position in the event stream of one engine instance.
+message Cursor {
+  // The engine instance (a UUID): sequence numbers restart with each instance.
+  string instance = 1;
+  // The sequence number of the last event seen.
+  uint64 seq = 2;
+}
+
+// ---------------------------------------------------------------------------------------
+// Engine information
+
+message GetInfoRequest {}
+
+// The engine's description.
+message Info {
+  // The display name the application gave the engine.
+  string name = 1;
+  // The version of the engine implementation.
+  string engine_version = 2;
+  // The version of the engine API it was built with (semver).
+  string api_version = 3;
+  // The engine instance: a new UUID at each start.
+  string instance = 4;
+  // The engine's state.
+  EngineStatus state = 5;
+  // A hash of the catalogue: it changes when the tasks change.
+  string catalogue_version = 6;
+  // The engine limits a client needs.
+  Limits limits = 7;
+  // What the engine and the server offer: `schedules.write`, `logs.follow`,
+  // `store.persistent`, `web`…
+  repeated string capabilities = 8;
+  // The caller as the server identified it.
+  Caller caller = 9;
+  // The protocol version, `1.<minor>`.
+  string protocol_version = 10;
+  // The version of the server.
+  string server_version = 11;
+  // The server's limits.
+  ServerLimits server_limits = 12;
+}
+
+// The kind of an engine state.
+enum EngineStateKind {
+  ENGINE_STATE_KIND_UNSPECIFIED = 0;
+  // Recovering its runs and schedules.
+  ENGINE_STATE_KIND_STARTING = 1;
+  // Running.
+  ENGINE_STATE_KIND_RUNNING = 2;
+  // Running with a problem, such as a store outage (`reason`).
+  ENGINE_STATE_KIND_DEGRADED = 3;
+  // Stopping: no new runs, the running ones finish.
+  ENGINE_STATE_KIND_DRAINING = 4;
+  // Stopped.
+  ENGINE_STATE_KIND_STOPPED = 5;
+}
+
+// An engine state.
+message EngineStatus {
+  EngineStateKind kind = 1;
+  // Why the engine is degraded; empty in other states.
+  string reason = 2;
+}
+
+// The engine limits a client needs.
+message Limits {
+  // The largest parameters, in bytes of JSON.
+  uint32 max_params_bytes = 1;
+  // The most runs waiting at once.
+  uint32 max_waiting_runs = 2;
+  // The most finished runs a snapshot holds.
+  uint32 max_finished_runs_in_snapshot = 3;
+  // The largest page of `ListRuns`.
+  uint32 max_run_page_size = 4;
+  // The largest page of `GetRunLogs`, in lines.
+  uint32 max_log_page_lines = 5;
+}
+
+// The server's limits.
+message ServerLimits {
+  // The largest request message, in bytes.
+  uint32 max_request_bytes = 1;
+  // The largest response message, in bytes.
+  uint32 max_response_bytes = 2;
+  // The largest page of `ListRuns`.
+  uint32 max_run_page_size = 3;
+  // The largest page of `GetRunLogs`, in lines.
+  uint32 max_log_page_lines = 4;
+  // The largest page of `GetRunLogs`, in bytes of text.
+  uint32 max_log_page_bytes = 5;
+  // The most subscriptions one identity holds at once.
+  uint32 max_subscriptions_per_identity = 6;
+}
+
+// The caller of a call.
+message Caller {
+  // The identity, prefixed by how it was established: `cert:CN=…`, `token:…`, `uid:…`.
+  string identity = 1;
+  // Its roles: `observer`, `operator`, `admin`.
+  repeated string roles = 2;
+}
+
+// ---------------------------------------------------------------------------------------
+// Catalogue
+
+message GetCatalogueRequest {}
+
+// The tasks the engine can run.
+message Catalogue {
+  // A hash of the catalogue.
+  string version = 1;
+  // The tasks, by name.
+  repeated TaskEntry tasks = 2;
+}
+
+// A task of the catalogue.
+message TaskEntry {
+  // Its name: `[a-z][a-z0-9_.-]{0,63}`.
+  string name = 1;
+  // What it does.
+  string description = 2;
+  // The JSON Schema of its parameters, as JSON text; absent: the task takes `{}`.
+  optional string params_schema_json = 3;
+  // How its runs are executed.
+  ExecutionPolicy policy = 4;
+  // Its tags.
+  repeated string tags = 5;
+}
+
+// The priority of a run. In requests, UNSPECIFIED means the task's own priority.
+enum Priority {
+  PRIORITY_UNSPECIFIED = 0;
+  PRIORITY_LOW = 1;
+  PRIORITY_NORMAL = 2;
+  PRIORITY_HIGH = 3;
+}
+
+// What happens to a run whose attempt was interrupted by a shutdown or a crash.
+enum OnInterrupted {
+  ON_INTERRUPTED_UNSPECIFIED = 0;
+  // Back to the queue.
+  ON_INTERRUPTED_REQUEUE = 1;
+  // The run ends INTERRUPTED.
+  ON_INTERRUPTED_FAIL = 2;
+}
+
+// How the runs of a task are executed.
+message ExecutionPolicy {
+  // The longest an attempt runs; absent: no limit.
+  google.protobuf.Duration timeout = 1;
+  // How failed attempts are retried.
+  RetryPolicy retries = 2;
+  // The most runs of the task running at once; absent: no limit of its own.
+  optional uint32 max_concurrent = 3;
+  // Runs sharing this key are limited together by `max_concurrent`.
+  optional string concurrency_key = 4;
+  // The priority of its runs, unless a submission sets another.
+  Priority priority = 5;
+  // How long a cancelled attempt is given to stop.
+  google.protobuf.Duration cancel_grace = 6;
+  // What happens to an interrupted attempt.
+  OnInterrupted on_interrupted = 7;
+  // The most attempts a shutdown may interrupt without consuming them.
+  uint32 max_shutdown_requeues = 8;
+  // The longest a run may wait in the queue; absent: no limit.
+  google.protobuf.Duration queue_timeout = 9;
+}
+
+// How failed attempts are retried; one attempt means no retry.
+message RetryPolicy {
+  // The most attempts.
+  uint32 max_attempts = 1;
+  // The delay between two attempts.
+  oneof backoff {
+    FixedBackoff fixed = 2;
+    ExponentialBackoff exponential = 3;
+  }
+  // Whether up to 20 % is added to or removed from each delay.
+  bool jitter = 4;
+}
+
+// The same delay every time.
+message FixedBackoff {
+  google.protobuf.Duration delay = 1;
+}
+
+// `initial × factor^(n−1)` after the n-th consumed attempt, capped at `max_delay`.
+message ExponentialBackoff {
+  google.protobuf.Duration initial = 1;
+  double factor = 2;
+  google.protobuf.Duration max_delay = 3;
+}
+
+// ---------------------------------------------------------------------------------------
+// Runs
+
+// The state of a run.
+enum RunState {
+  RUN_STATE_UNSPECIFIED = 0;
+  // Waiting for its turn.
+  RUN_STATE_QUEUED = 1;
+  // An attempt is running.
+  RUN_STATE_RUNNING = 2;
+  // Waiting before its next attempt.
+  RUN_STATE_RETRYING = 3;
+  RUN_STATE_SUCCEEDED = 4;
+  RUN_STATE_FAILED = 5;
+  RUN_STATE_CANCELLED = 6;
+  RUN_STATE_TIMED_OUT = 7;
+  // Its attempt was interrupted by a shutdown or a crash, and it was not requeued.
+  RUN_STATE_INTERRUPTED = 8;
+}
+
+// How an attempt ended.
+enum AttemptOutcome {
+  ATTEMPT_OUTCOME_UNSPECIFIED = 0;
+  ATTEMPT_OUTCOME_SUCCEEDED = 1;
+  // A failure that may succeed if tried again.
+  ATTEMPT_OUTCOME_RETRYABLE = 2;
+  // A failure that will not.
+  ATTEMPT_OUTCOME_PERMANENT = 3;
+  ATTEMPT_OUTCOME_PANICKED = 4;
+  ATTEMPT_OUTCOME_CANCELLED = 5;
+  ATTEMPT_OUTCOME_TIMED_OUT = 6;
+  ATTEMPT_OUTCOME_INTERRUPTED = 7;
+  // The output data was over its size limit.
+  ATTEMPT_OUTCOME_OUTPUT_TOO_LARGE = 8;
+  // The output was not valid (a process task's output file).
+  ATTEMPT_OUTCOME_INVALID_OUTPUT = 9;
+}
+
+// What made a run: a request, or a schedule.
+message Origin {
+  oneof origin {
+    // A request (`SubmitRun`).
+    RequestOrigin request = 1;
+    // A fire of this schedule.
+    string schedule_id = 2;
+  }
+}
+
+// A run made by a request.
+message RequestOrigin {}
+
+// The last progress report of a running attempt.
+message Progress {
+  // Within [0, 1]; absent: no fraction (show a spinner).
+  optional float fraction = 1;
+  // What the attempt is doing, at most 256 bytes.
+  optional string message = 2;
+  // When it was reported.
+  google.protobuf.Timestamp time = 3;
+}
+
+// What a run produced.
+message Output {
+  // A short text, at most 256 bytes.
+  optional string summary = 1;
+  // Data, as JSON text.
+  optional string data_json = 2;
+}
+
+// One attempt of a run.
+message AttemptRecord {
+  // Its number, from 1.
+  uint32 number = 1;
+  google.protobuf.Timestamp started = 2;
+  // Absent while it runs.
+  google.protobuf.Timestamp ended = 3;
+  // UNSPECIFIED while it runs.
+  AttemptOutcome outcome = 4;
+  // Its error, at most 4 KiB.
+  optional string error = 5;
+  // Whether it counts against the task's attempts.
+  bool consumed = 6;
+  // Whether its handler was abandoned after the cancel grace.
+  bool abandoned = 7;
+}
+
+// Who cancelled a run, and why.
+message Cancellation {
+  // The identity that cancelled it, or `engine` (a queue timeout).
+  string actor = 1;
+  optional string reason = 2;
+  google.protobuf.Timestamp time = 3;
+}
+
+// A run without its parameters, attempts and output data: lists, snapshots and events
+// carry it.
+message RunSummary {
+  string id = 1;
+  string task = 2;
+  // Who submitted it.
+  string actor = 3;
+  Origin origin = 4;
+  Priority priority = 5;
+  RunState state = 6;
+  // The number of its current or last attempt; 0 before the first.
+  uint32 attempt = 7;
+  uint32 consumed_attempts = 8;
+  google.protobuf.Timestamp created = 9;
+  google.protobuf.Timestamp started = 10;
+  google.protobuf.Timestamp finished = 11;
+  // Not started before this instant.
+  google.protobuf.Timestamp not_before = 12;
+  // The run it waits for, if any.
+  optional string after = 13;
+  // The summary of its output.
+  optional string output_summary = 14;
+  // Its last progress, while it is active.
+  Progress progress = 15;
+  // Its error, cut to 256 bytes.
+  optional string error = 16;
+}
+
+// A run in full.
+message Run {
+  string id = 1;
+  string task = 2;
+  // Its parameters, as JSON text; secrets are masked (`"***"`).
+  string params_json = 3;
+  string actor = 4;
+  Origin origin = 5;
+  Priority priority = 6;
+  google.protobuf.Timestamp created = 7;
+  google.protobuf.Timestamp started = 8;
+  google.protobuf.Timestamp finished = 9;
+  google.protobuf.Timestamp not_before = 10;
+  optional string after = 11;
+  uint32 attempt = 12;
+  uint32 consumed_attempts = 13;
+  repeated AttemptRecord attempts = 14;
+  RunState state = 15;
+  Output output = 16;
+  Progress progress = 17;
+  // Set when it ended CANCELLED.
+  Cancellation cancellation = 18;
+  // When it last entered the queue.
+  google.protobuf.Timestamp queued_at = 19;
+  // Its final error (FAILED, TIMED_OUT, INTERRUPTED), at most 4 KiB.
+  optional string error = 20;
+}
+
+message SubmitRunRequest {
+  // The task's name.
+  string task = 1;
+  // The parameters, as JSON text; validated against the task's schema.
+  string params_json = 2;
+  // UNSPECIFIED: the task's own priority.
+  Priority priority = 3;
+  // A key that makes a repeated submission return the first run (`ALREADY_EXISTS`,
+  // reason `duplicate`): 1 to 128 bytes.
+  optional string idempotency_key = 4;
+  // Not started before this instant, at most 366 days ahead.
+  google.protobuf.Timestamp not_before = 5;
+}
+
+message SubmitRunResponse {
+  // The new run's id.
+  string run_id = 1;
+}
+
+message CancelRunRequest {
+  string run_id = 1;
+  // Recorded in the run, at most 256 bytes.
+  optional string reason = 2;
+}
+
+message CancelRunResponse {}
+
+message GetRunRequest {
+  string run_id = 1;
+}
+
+// A time range; `from` included, `to` excluded, each optional.
+message TimeRange {
+  google.protobuf.Timestamp from = 1;
+  google.protobuf.Timestamp to = 2;
+}
+
+// Which runs to list; absent or empty fields select everything.
+message RunFilter {
+  repeated RunState states = 1;
+  repeated string tasks = 2;
+  Origin origin = 3;
+  // The range of their creation times.
+  TimeRange created = 4;
+  // The end of their id, at least 8 hexadecimal digits; hyphens are ignored.
+  optional string id_suffix = 5;
+}
+
+message ListRunsRequest {
+  RunFilter filter = 1;
+  // 0: the server's default; capped by the server.
+  uint32 page_size = 2;
+  // The `next_page_token` of the previous page, with the same filter.
+  optional string page_token = 3;
+}
+
+message ListRunsResponse {
+  repeated RunSummary runs = 1;
+  // Absent on the last page.
+  optional string next_page_token = 2;
+}
+
+message WaitRunRequest {
+  string run_id = 1;
+  // How long to wait, at most one hour.
+  google.protobuf.Duration timeout = 2;
+}
+
+// The level of a log record.
+enum LogLevel {
+  LOG_LEVEL_UNSPECIFIED = 0;
+  LOG_LEVEL_TRACE = 1;
+  LOG_LEVEL_DEBUG = 2;
+  LOG_LEVEL_INFO = 3;
+  LOG_LEVEL_WARN = 4;
+  LOG_LEVEL_ERROR = 5;
+}
+
+// A field of a log record.
+message LogField {
+  string name = 1;
+  string value = 2;
+}
+
+// A line of a run's log.
+message LogRecord {
+  // The attempt that wrote it.
+  uint32 attempt = 1;
+  // Its line number in that attempt, from 1.
+  uint64 line = 2;
+  LogLevel level = 3;
+  string target = 4;
+  // At most 16 KiB.
+  string message = 5;
+  repeated LogField fields = 6;
+  google.protobuf.Timestamp time = 7;
+}
+
+message GetRunLogsRequest {
+  string run_id = 1;
+  // The attempt, from 1.
+  uint32 attempt = 2;
+  // 0: the server's default; capped by the server, and a page stops at 1 MiB of text.
+  uint32 page_size = 3;
+  optional string page_token = 4;
+}
+
+message GetRunLogsResponse {
+  repeated LogRecord records = 1;
+  optional string next_page_token = 2;
+  // The line number of the last record of the page; 0 for an empty page. A client that
+  // follows the log with `Subscribe` drops the live lines up to this one.
+  uint64 last_line = 3;
+}
+
+// ---------------------------------------------------------------------------------------
+// Schedules
+
+// Where a schedule was defined.
+enum ScheduleKind {
+  SCHEDULE_KIND_UNSPECIFIED = 0;
+  // In the application's code: read only.
+  SCHEDULE_KIND_CODE = 1;
+  // Through the API.
+  SCHEDULE_KIND_RUNTIME = 2;
+}
+
+// The state of a schedule.
+enum ScheduleState {
+  SCHEDULE_STATE_UNSPECIFIED = 0;
+  SCHEDULE_STATE_ACTIVE = 1;
+  SCHEDULE_STATE_PAUSED = 2;
+  // A one-shot schedule that has fired.
+  SCHEDULE_STATE_COMPLETED = 3;
+  // Its task is no longer in the catalogue, or its parameters no longer valid.
+  SCHEDULE_STATE_INVALID = 4;
+}
+
+// A cron expression: five fields (minute, hour, day of month, month, day of week) or six
+// (with seconds first).
+message CronTrigger {
+  string expression = 1;
+  // An IANA time zone name; `UTC` for UTC.
+  string time_zone = 2;
+}
+
+// A fixed period.
+message IntervalTrigger {
+  // At least one second.
+  google.protobuf.Duration period = 1;
+  // The first fire; absent: one period after the schedule's creation.
+  google.protobuf.Timestamp start = 2;
+}
+
+// One fire at a local time.
+message OnceTrigger {
+  // `YYYY-MM-DDTHH:MM:SS[.fraction]`, resolved in `time_zone` by the engine.
+  string local_time = 1;
+  // An IANA time zone name.
+  string time_zone = 2;
+}
+
+// When a schedule fires.
+message Trigger {
+  oneof trigger {
+    CronTrigger cron = 1;
+    IntervalTrigger interval = 2;
+    OnceTrigger once = 3;
+  }
+}
+
+// What happens to fires missed while the engine was stopped.
+message MisfirePolicy {
+  oneof policy {
+    // They are skipped.
+    SkipMisfire skip = 1;
+    // One run for all of them.
+    FireOnceMisfire fire_once = 2;
+    // One run for each, at most `max`.
+    FireAllMisfire fire_all = 3;
+  }
+}
+
+message SkipMisfire {}
+
+message FireOnceMisfire {}
+
+message FireAllMisfire {
+  // From 1 to 100.
+  uint32 max = 1;
+}
+
+// What a fire does while an earlier run of the schedule is still active. In requests to
+// update a schedule, UNSPECIFIED means "unchanged"; elsewhere it is SKIP.
+enum OverlapPolicy {
+  OVERLAP_POLICY_UNSPECIFIED = 0;
+  // The fire is skipped.
+  OVERLAP_POLICY_SKIP = 1;
+  // The fire's run waits for the earlier one.
+  OVERLAP_POLICY_QUEUE = 2;
+  // The runs overlap.
+  OVERLAP_POLICY_ALLOW = 3;
+}
+
+// Why a fire made no run.
+enum SkipReason {
+  SKIP_REASON_UNSPECIFIED = 0;
+  // The overlap policy.
+  SKIP_REASON_OVERLAP = 1;
+  // The misfire policy.
+  SKIP_REASON_MISFIRE = 2;
+  // The queue of waiting runs was full.
+  SKIP_REASON_QUEUE_FULL = 3;
+}
+
+// A schedule without its parameters: lists, snapshots and events carry it.
+message ScheduleSummary {
+  string id = 1;
+  optional string name = 2;
+  ScheduleKind kind = 3;
+  string task = 4;
+  Trigger trigger = 5;
+  MisfirePolicy misfire = 6;
+  OverlapPolicy overlap = 7;
+  // Up to this delay is added to each fire; absent: none.
+  google.protobuf.Duration jitter = 8;
+  bool enabled = 9;
+  ScheduleState state = 10;
+  google.protobuf.Timestamp last_fire = 11;
+  // The next fire times, at most 5.
+  repeated google.protobuf.Timestamp next_fires = 12;
+  google.protobuf.Timestamp created = 13;
+  string created_by = 14;
+  google.protobuf.Timestamp updated = 15;
+  string updated_by = 16;
+}
+
+// A schedule in full.
+message Schedule {
+  ScheduleSummary summary = 1;
+  // The parameters of its runs, as JSON text; secrets are masked.
+  string params_json = 2;
+}
+
+message ListSchedulesRequest {}
+
+message ListSchedulesResponse {
+  repeated ScheduleSummary schedules = 1;
+}
+
+message GetScheduleRequest {
+  ScheduleRef schedule = 1;
+}
+
+// A new runtime schedule.
+message ScheduleSpec {
+  // A unique name; optional.
+  optional string name = 1;
+  string task = 2;
+  // The parameters of its runs, as JSON text.
+  string params_json = 3;
+  Trigger trigger = 4;
+  // Absent: the engine's default for the trigger.
+  MisfirePolicy misfire = 5;
+  // UNSPECIFIED: SKIP.
+  OverlapPolicy overlap = 6;
+  // Absent: no jitter.
+  google.protobuf.Duration jitter = 7;
+  // Absent: enabled.
+  optional bool enabled = 8;
+}
+
+message CreateScheduleRequest {
+  ScheduleSpec spec = 1;
+}
+
+// A change of a schedule: only the fields given change; parameters replace the stored ones
+// whole.
+message ScheduleUpdate {
+  optional string name = 1;
+  optional string task = 2;
+  optional string params_json = 3;
+  Trigger trigger = 4;
+  MisfirePolicy misfire = 5;
+  OverlapPolicy overlap = 6;
+  // A zero duration removes the jitter.
+  google.protobuf.Duration jitter = 7;
+  optional bool enabled = 8;
+}
+
+message UpdateScheduleRequest {
+  ScheduleRef schedule = 1;
+  ScheduleUpdate update = 2;
+}
+
+message DeleteScheduleRequest {
+  ScheduleRef schedule = 1;
+}
+
+message DeleteScheduleResponse {}
+
+message PauseScheduleRequest {
+  ScheduleRef schedule = 1;
+}
+
+message ResumeScheduleRequest {
+  ScheduleRef schedule = 1;
+}
+
+message TriggerScheduleRequest {
+  ScheduleRef schedule = 1;
+}
+
+// What a manual fire did.
+message TriggerScheduleResponse {
+  oneof outcome {
+    // The run it made.
+    string fired_run_id = 1;
+    // Why it made none.
+    SkipReason skipped = 2;
+  }
+}
+
+// ---------------------------------------------------------------------------------------
+// Snapshot and events
+
+message GetSnapshotRequest {
+  // How many finished runs to include; absent: 50. Capped by the engine.
+  optional uint32 finished_runs = 1;
+}
+
+// A part of a snapshot. The first chunk carries `info` and `cursor`; the others carry
+// batches of schedules and runs; the last is marked `last`. Chunks repeat nothing: a
+// client appends them.
+message SnapshotChunk {
+  // The engine info, in the first chunk.
+  Info info = 1;
+  // The catalogue version, in the first chunk (the same as `info.catalogue_version`).
+  string catalogue_version = 2;
+  // The position of the event stream the snapshot is consistent with, in the first chunk.
+  Cursor cursor = 3;
+  repeated ScheduleSummary schedules = 4;
+  // The runs QUEUED, RUNNING or RETRYING.
+  repeated RunSummary active_runs = 5;
+  // The last finished runs, newest first.
+  repeated RunSummary finished_runs = 6;
+  // Set on the last chunk.
+  bool last = 7;
+}
+
+// The kind of an event, for filters.
+enum EventKind {
+  EVENT_KIND_UNSPECIFIED = 0;
+  EVENT_KIND_RUN_QUEUED = 1;
+  EVENT_KIND_RUN_STARTED = 2;
+  EVENT_KIND_RUN_RETRYING = 3;
+  EVENT_KIND_RUN_FINISHED = 4;
+  EVENT_KIND_RUN_PROGRESS = 5;
+  EVENT_KIND_RUN_LOG = 6;
+  EVENT_KIND_SCHEDULE_CHANGED = 7;
+  EVENT_KIND_SCHEDULE_REMOVED = 8;
+  EVENT_KIND_SCHEDULE_FIRED = 9;
+  EVENT_KIND_ENGINE_STATE = 10;
+}
+
+// Which events a subscription receives; empty fields select everything, except logs,
+// which are sent only when `kinds` holds EVENT_KIND_RUN_LOG.
+message EventFilter {
+  repeated EventKind kinds = 1;
+  // Events of the runs of these tasks (and the schedules of these tasks).
+  repeated string tasks = 2;
+  // Events of these runs.
+  repeated string runs = 3;
+  // The lowest level of the logs sent; UNSPECIFIED: INFO.
+  LogLevel min_log_level = 4;
+}
+
+message SubscribeRequest {
+  // Where to start: the events after this position, such as the cursor of a snapshot.
+  // Required.
+  Cursor from = 1;
+  EventFilter filter = 2;
+}
+
+// A run entered the queue (a submission, a fire, a requeue).
+message RunQueued {
+  RunSummary run = 1;
+}
+
+// An attempt started.
+message RunStarted {
+  uint32 attempt = 1;
+  RunSummary run = 2;
+}
+
+// An attempt failed; the next one starts at `at`.
+message RunRetrying {
+  uint32 attempt = 1;
+  google.protobuf.Timestamp at = 2;
+  // The attempt's error, cut to 256 bytes.
+  string error = 3;
+  RunSummary run = 4;
+}
+
+// A run ended.
+message RunFinished {
+  RunState state = 1;
+  optional string output_summary = 2;
+  optional string error = 3;
+  RunSummary run = 4;
+}
+
+// A running attempt reported its progress (live only, coalesced).
+message RunProgress {
+  string run_id = 1;
+  Progress progress = 2;
+}
+
+// A run wrote a log line (live only, for subscriptions that ask for logs).
+message RunLog {
+  string run_id = 1;
+  LogRecord record = 2;
+}
+
+// A schedule was created or changed.
+message ScheduleChanged {
+  ScheduleSummary schedule = 1;
+}
+
+// A schedule was removed.
+message ScheduleRemoved {
+  string schedule_id = 1;
+}
+
+// A schedule fired, or a fire was skipped.
+message ScheduleFired {
+  string schedule_id = 1;
+  oneof outcome {
+    // The run it made.
+    string run_id = 2;
+    // Why it made none.
+    SkipReason skipped = 3;
+  }
+  // The schedule after the fire.
+  ScheduleSummary summary = 4;
+}
+
+// The engine's state changed.
+message EngineStateChanged {
+  EngineStatus state = 1;
+}
+
+// A change in the engine.
+message Event {
+  // The engine instance.
+  string instance = 1;
+  // Its sequence number in that instance.
+  uint64 seq = 2;
+  // The sequence number of the previous event of the stream: a gap shows a lost event.
+  uint64 prev_seq = 3;
+  google.protobuf.Timestamp time = 4;
+  // The version of the event format.
+  uint32 v = 5;
+  oneof payload {
+    RunQueued run_queued = 10;
+    RunStarted run_started = 11;
+    RunRetrying run_retrying = 12;
+    RunFinished run_finished = 13;
+    RunProgress run_progress = 14;
+    RunLog run_log = 15;
+    ScheduleChanged schedule_changed = 16;
+    ScheduleRemoved schedule_removed = 17;
+    ScheduleFired schedule_fired = 18;
+    EngineStateChanged engine_state = 19;
+  }
+}
+
+// Sent after 15 s without a delivered event.
+message Heartbeat {
+  // The last sequence number this subscription examined, delivered or filtered out: a
+  // client may advance its cursor to it.
+  uint64 seq = 1;
+  uint64 prev_seq = 2;
+}
+
+// The subscription fell too far behind; it ends after this message. Take a new snapshot.
+message Lagged {
+  // The first sequence number it missed.
+  uint64 missed_from_seq = 1;
+}
+
+// An item of a subscription.
+message EventMessage {
+  oneof item {
+    Event event = 1;
+    Heartbeat heartbeat = 2;
+    Lagged lagged = 3;
+  }
+}
+
+// ---------------------------------------------------------------------------------------
+// Shutdown
+
+message ShutdownRequest {
+  oneof mode {
+    // Stop taking runs, give the running ones this long to finish, then stop.
+    Drain drain = 1;
+    // Stop now: running attempts are cancelled.
+    Now now = 2;
+  }
+}
+
+// A shutdown with a grace period.
+message Drain {
+  google.protobuf.Duration grace = 1;
+}
+
+// A shutdown without one.
+message Now {}
+
+message ShutdownResponse {}

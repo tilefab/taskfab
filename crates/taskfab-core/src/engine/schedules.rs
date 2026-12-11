@@ -37,9 +37,11 @@ fn check_definition(
     params: &Value,
     trigger: &Trigger,
     misfire: MisfirePolicy,
+    jitter: Option<Duration>,
     created: Timestamp,
     now: Timestamp,
 ) -> ApiResult<Compiled> {
+    check_ranges(trigger, jitter)?;
     let t = tasks.get(task).ok_or_else(|| ApiError::UnknownTask {
         task: task.to_string(),
     })?;
@@ -69,6 +71,28 @@ fn check_definition(
         });
     }
     Ok(compiled)
+}
+
+/// Refuses the instants and durations of a schedule that the protocol cannot carry
+/// (TRANSPORT §3.2), so that every schedule converts exactly.
+fn check_ranges(trigger: &Trigger, jitter: Option<Duration>) -> ApiResult<()> {
+    let invalid = |message: String| Err(ApiError::InvalidSchedule { message });
+    if let Trigger::Interval { period, start } = trigger {
+        if !limits::duration_in_range(*period) {
+            return invalid(format!("the period {} s is too long", period.as_secs()));
+        }
+        if let Some(start) = start
+            && !limits::time_in_range(*start)
+        {
+            return invalid(format!("the start {start} is before year 1"));
+        }
+    }
+    if let Some(jitter) = jitter
+        && !limits::duration_in_range(jitter)
+    {
+        return invalid(format!("the jitter {} s is too long", jitter.as_secs()));
+    }
+    Ok(())
 }
 
 /// Checks the code schedules at build time and makes their records.
@@ -111,6 +135,7 @@ pub(crate) fn check_code_schedules(
             &spec.params,
             &spec.trigger,
             misfire,
+            spec.jitter,
             now,
             once_check,
         )
@@ -296,6 +321,7 @@ impl Inner {
             &spec.params,
             &spec.trigger,
             misfire,
+            spec.jitter,
             now,
             now,
         )?;
@@ -397,6 +423,7 @@ impl Inner {
             &stored.params,
             &s.trigger,
             s.misfire,
+            s.jitter,
             s.created,
             if trigger_changed { now } else { Timestamp::MIN },
         )?;

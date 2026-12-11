@@ -1,0 +1,11 @@
+# Seeds for failure cases proptest has generated in the past. It is
+# automatically read and these particular cases re-run before any
+# novel cases are generated.
+#
+# It is recommended to check this file in to source control so that
+# everyone who runs the test benefits from these saved cases.
+cc 1b36bd7efee42686e6a8109ebc1cb6f8bfa15feed644893cbfb91405ccfe9d7a # shrinks to name = None, task = TaskName("a"), params = Object {"": Object {"": Number(1.3526825168488576e-17)}}, trigger = Cron { expression: "", time_zone: "" }, misfire = None, overlap = Skip, jitter = None, enabled = false
+cc 7fb8ef2d1610b746f7dc78c5ada5ea8c4416c686f23f9dfe981a98e4b7c4287e # shrinks to name = None, task = None, params = Some(Number(-1.5393147520057132e+66)), trigger = None, misfire = None, overlap = None, jitter = None, enabled = None
+cc d6f68d9155786317b3e6b1b21f24eb3d168bea64e63c5374c23f87332f9f43ae # shrinks to version = "", tasks = [(TaskName("a"), "", Some(Array [Number(-7.421260019145206e+54)]), ExecutionPolicy { timeout: None, retries: RetryPolicy { max_attempts: 0, backoff: Fixed { delay: 0ns }, jitter: false }, max_concurrent: None, concurrency_key: None, priority: Low, cancel_grace: 0ns, on_interrupted: Requeue, max_shutdown_requeues: 0, queue_timeout: None }, [])]
+cc 40ce3567bc357819904936242595dde4551ad39210c2ae91b8ff08a3c01e2f1e # shrinks to summary = ScheduleSummary { id: ScheduleId(00000000-0000-0000-0000-000000000000), name: None, kind: Code, task: TaskName("a"), trigger: Cron { expression: "", time_zone: "" }, misfire: Skip, overlap: Skip, jitter: None, enabled: false, state: Active, last_fire: None, next_fires: [], created: 1970-01-01T00:00:00Z, created_by: "", updated: 1970-01-01T00:00:00Z, updated_by: "" }, params = Array [Object {"": Number(2.668134614401253e+71)}]
+cc a59087eef88b4b50fb92aebcb830b079709fcffeb02e7990a186c7b4a5ec23ba # shrinks to value = Run { id: RunId(00000000-0000-0000-0000-000000000000), task: TaskName("a"), params: Array [Number(-1.8305069894465942e-62)], actor: "", origin: Request, priority: Low, state: Queued, created: 1970-01-01T00:00:00Z, started: None, finished: None, queued_at: 1970-01-01T00:00:00Z, not_before: None, after: None, attempt: 0, consumed_attempts: 0, attempts: [], output: None, progress: None, cancellation: None, error: None }

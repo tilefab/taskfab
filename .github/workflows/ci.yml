@@ -84,5 +84,49 @@ jobs:
       - name: Network-free crates and a single crypto provider
         run: scripts/check-dependency-tree.sh
 
-  # Added with the code they check: `buf lint` and `buf breaking` on the `.proto` files of
-  # `taskfab-protocol`, a short fuzz run, and `cargo-semver-checks` before a release.
+  protocol:
+    name: Protocol (buf)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: bufbuild/buf-action@v1
+        with:
+          setup_only: true
+      - name: buf lint
+        run: buf lint
+      # `taskfab.v1` changes are additive only (TRANSPORT §3.1): a pull request is compared
+      # with its base branch, a push with the commit before it, and both with the last
+      # release once there is one.
+      - name: buf breaking
+        env:
+          BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
+        run: |
+          proto=crates/taskfab-protocol/proto/taskfab/v1/engine.proto
+          release=$(git tag --list 'v*' --sort=-version:refname | head -n 1)
+          for ref in "$BASE" "$release"; do
+            if [ -z "$ref" ] || ! git cat-file -e "$ref:$proto" 2>/dev/null; then
+              echo "No protocol at '${ref:-none}': nothing to compare."
+              continue
+            fi
+            echo "Compared with $ref"
+            buf breaking --against ".git#ref=$ref"
+          done
+
+  fuzz:
+    name: Fuzz (short run)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Toolchain
+        run: rustup toolchain install nightly --profile minimal && cargo install cargo-fuzz --locked
+      # A short run of each target on every change; longer runs are made by hand.
+      - name: Fuzz
+        working-directory: fuzz
+        run: |
+          for target in requests json_params; do
+            cargo +nightly fuzz run "$target" -- -max_total_time=60
+          done
+
+  # Added with the code it checks: `cargo-semver-checks` before a release.
