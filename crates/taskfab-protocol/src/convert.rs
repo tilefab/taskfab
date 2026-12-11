@@ -62,6 +62,17 @@ impl ConvertError {
         }
     }
 
+    /// The error of a schedule request a server received: `InvalidParams` for its
+    /// parameters, `InvalidSchedule` for the rest, as the engine answers in process.
+    pub fn into_invalid_schedule(self) -> ApiError {
+        if self.field.split('.').any(|f| f == "params_json") {
+            return self.into_invalid_params();
+        }
+        ApiError::InvalidSchedule {
+            message: self.to_string(),
+        }
+    }
+
     /// The error of a message a client received from a server: `Internal`.
     pub fn into_internal(self) -> ApiError {
         ApiError::Internal {
@@ -322,7 +333,7 @@ fn enum_list<T: FromProto<Message = i32>>(field: &str, values: &[i32]) -> Conver
     values.iter().map(|v| required_enum(field, *v)).collect()
 }
 
-fn code<T: ToProto>(value: &T) -> i32
+pub(crate) fn code<T: ToProto>(value: &T) -> i32
 where
     T::Message: Into<i32>,
 {

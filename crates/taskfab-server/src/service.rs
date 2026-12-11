@@ -289,6 +289,10 @@ impl EngineService {
         status::to_status(&e.into_invalid_params())
     }
 
+    fn invalid_schedule(e: ConvertError) -> Status {
+        status::to_status(&e.into_invalid_schedule())
+    }
+
     /// Audits a mutating call.
     fn audit(
         &self,
@@ -804,7 +808,7 @@ impl pb::engine_server::Engine for EngineService {
             .spec
             .as_ref()
             .map_or(0, |s| s.params_json.len());
-        let spec = request::create_schedule(req.into_inner()).map_err(Self::invalid)?;
+        let spec = request::create_schedule(req.into_inner()).map_err(Self::invalid_schedule)?;
         let task = spec.task.to_string();
         let (masked, secrets) = self.masked_params(&caller.cx, &task, &spec.params).await;
         let target = spec
@@ -840,7 +844,7 @@ impl pb::engine_server::Engine for EngineService {
             .and_then(|u| u.params_json.as_ref())
             .map(String::len);
         let (schedule, update) =
-            request::update_schedule(req.into_inner()).map_err(Self::invalid)?;
+            request::update_schedule(req.into_inner()).map_err(Self::invalid_schedule)?;
         let (masked, secrets) = match (&update.params, &update.task) {
             (Some(params), Some(task)) => {
                 let (m, s) = self.masked_params(&caller.cx, task.as_str(), params).await;
