@@ -2250,6 +2250,7 @@ name = "taskfab-console"
 version = "0.1.0"
 dependencies = [
  "jiff",
+ "jsonschema",
  "serde",
  "serde_json",
  "taskfab-api",

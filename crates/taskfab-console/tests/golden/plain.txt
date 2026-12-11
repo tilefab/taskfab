@@ -1,0 +1,9 @@
+<now>  start  engine reports instance 0000000a at seq 10
+2026-12-08T12:04:01Z  reports    000091bd  started (attempt 1)
+2026-12-08T12:04:03Z  reports    000091bd  warn  slowdiskx↵end disk=sda
+2026-12-08T12:04:07Z  reports    000091bd  finished  Succeeded  in 6.2 s  "42 pages"
+<now>  gap (lagged)  last seq 15, events lost from seq 16; resumed at seq 15
+<now>  gap (resync)  last seq 15; resumed at seq 3 of instance 0000000b
+2026-12-08T13:00:00Z  reports              nightly  skipped (previous run still running)
+2026-12-08T13:00:01Z                       schedule nightly removed
+2026-12-08T13:00:02Z  engine               stopped

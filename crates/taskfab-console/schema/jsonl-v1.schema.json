@@ -1,0 +1,425 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/tilefab/taskfab/crates/taskfab-console/schema/jsonl-v1.schema.json",
+  "title": "taskfab JSON Lines, version 1",
+  "description": "One line of the JSON Lines that taskfab-console writes in plain mode (--format jsonl), and the result or error object of a one-shot command with --output json. Within version 1, changes are additive only: new kinds and new fields. 64-bit integers are decimal strings; instants are RFC 3339 strings in UTC; durations are strings in seconds with the suffix s.",
+  "oneOf": [
+    { "$ref": "#/$defs/start" },
+    { "$ref": "#/$defs/gap" },
+    { "$ref": "#/$defs/error" },
+    { "$ref": "#/$defs/event" }
+  ],
+  "$defs": {
+    "u64": {
+      "description": "A 64-bit integer as a decimal string, so that a JavaScript reader keeps its precision.",
+      "type": "string",
+      "pattern": "^(0|[1-9][0-9]{0,19})$"
+    },
+    "u32": { "type": "integer", "minimum": 0, "maximum": 4294967295 },
+    "uuid": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+    },
+    "instant": {
+      "description": "An instant: RFC 3339 in UTC, with the fraction of seconds it has (up to 9 digits, none when whole).",
+      "type": "string",
+      "pattern": "^-?[0-9]{4,6}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\\.[0-9]{1,9})?Z$"
+    },
+    "local_time": {
+      "description": "A civil date and time without offset, in the zone given beside it.",
+      "type": "string",
+      "pattern": "^-?[0-9]{4,6}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}(:[0-9]{2}(\\.[0-9]{1,9})?)?$"
+    },
+    "duration": {
+      "description": "A duration in seconds, with up to 9 fraction digits and the suffix s.",
+      "type": "string",
+      "pattern": "^[0-9]+(\\.[0-9]{1,9})?s$"
+    },
+    "cursor": {
+      "type": "object",
+      "required": ["instance", "seq"],
+      "properties": {
+        "instance": { "$ref": "#/$defs/uuid" },
+        "seq": { "$ref": "#/$defs/u64" }
+      }
+    },
+    "run_state": {
+      "enum": ["queued", "running", "retrying", "succeeded", "failed", "cancelled", "timed_out", "interrupted"]
+    },
+    "priority": { "enum": ["low", "normal", "high"] },
+    "log_level": { "enum": ["trace", "debug", "info", "warn", "error"] },
+    "origin": {
+      "oneOf": [
+        { "const": "request" },
+        {
+          "type": "object",
+          "required": ["schedule"],
+          "properties": { "schedule": { "$ref": "#/$defs/uuid" } }
+        }
+      ]
+    },
+    "progress": {
+      "type": "object",
+      "required": ["time"],
+      "properties": {
+        "fraction": { "type": "number", "minimum": 0, "maximum": 1 },
+        "message": { "type": "string" },
+        "time": { "$ref": "#/$defs/instant" }
+      }
+    },
+    "run_summary": {
+      "type": "object",
+      "required": ["id", "task", "actor", "origin", "priority", "state", "attempt", "consumed_attempts", "created"],
+      "properties": {
+        "id": { "$ref": "#/$defs/uuid" },
+        "task": { "type": "string" },
+        "actor": { "type": "string" },
+        "origin": { "$ref": "#/$defs/origin" },
+        "priority": { "$ref": "#/$defs/priority" },
+        "state": { "$ref": "#/$defs/run_state" },
+        "attempt": { "$ref": "#/$defs/u32" },
+        "consumed_attempts": { "$ref": "#/$defs/u32" },
+        "created": { "$ref": "#/$defs/instant" },
+        "started": { "$ref": "#/$defs/instant" },
+        "finished": { "$ref": "#/$defs/instant" },
+        "not_before": { "$ref": "#/$defs/instant" },
+        "after": { "$ref": "#/$defs/uuid" },
+        "output_summary": { "type": "string" },
+        "progress": { "$ref": "#/$defs/progress" },
+        "error": { "type": "string" }
+      }
+    },
+    "trigger": {
+      "oneOf": [
+        {
+          "type": "object",
+          "required": ["cron"],
+          "properties": {
+            "cron": {
+              "type": "object",
+              "required": ["expression", "time_zone"],
+              "properties": {
+                "expression": { "type": "string" },
+                "time_zone": { "type": "string" }
+              }
+            }
+          }
+        },
+        {
+          "type": "object",
+          "required": ["interval"],
+          "properties": {
+            "interval": {
+              "type": "object",
+              "required": ["period"],
+              "properties": {
+                "period": { "$ref": "#/$defs/duration" },
+                "start": { "$ref": "#/$defs/instant" }
+              }
+            }
+          }
+        },
+        {
+          "type": "object",
+          "required": ["once"],
+          "properties": {
+            "once": {
+              "type": "object",
+              "required": ["local_time", "time_zone"],
+              "properties": {
+                "local_time": { "$ref": "#/$defs/local_time" },
+                "time_zone": { "type": "string" }
+              }
+            }
+          }
+        }
+      ]
+    },
+    "misfire": {
+      "oneOf": [
+        { "enum": ["skip", "fire_once"] },
+        {
+          "type": "object",
+          "required": ["fire_all"],
+          "properties": {
+            "fire_all": {
+              "type": "object",
+              "required": ["max"],
+              "properties": { "max": { "type": "integer", "minimum": 1, "maximum": 100 } }
+            }
+          }
+        }
+      ]
+    },
+    "schedule_summary": {
+      "type": "object",
+      "required": ["id", "kind", "task", "trigger", "misfire", "overlap", "enabled", "state", "next_fires", "created", "created_by", "updated", "updated_by"],
+      "properties": {
+        "id": { "$ref": "#/$defs/uuid" },
+        "name": { "type": "string" },
+        "kind": { "enum": ["code", "runtime"] },
+        "task": { "type": "string" },
+        "trigger": { "$ref": "#/$defs/trigger" },
+        "misfire": { "$ref": "#/$defs/misfire" },
+        "overlap": { "enum": ["skip", "queue", "allow"] },
+        "jitter": { "$ref": "#/$defs/duration" },
+        "enabled": { "type": "boolean" },
+        "state": { "enum": ["active", "paused", "completed", "invalid"] },
+        "last_fire": { "$ref": "#/$defs/instant" },
+        "next_fires": { "type": "array", "items": { "$ref": "#/$defs/instant" } },
+        "created": { "$ref": "#/$defs/instant" },
+        "created_by": { "type": "string" },
+        "updated": { "$ref": "#/$defs/instant" },
+        "updated_by": { "type": "string" }
+      }
+    },
+    "engine_state": {
+      "oneOf": [
+        { "enum": ["starting", "running", "draining", "stopped"] },
+        {
+          "type": "object",
+          "required": ["degraded"],
+          "properties": {
+            "degraded": {
+              "type": "object",
+              "required": ["reason"],
+              "properties": { "reason": { "type": "string" } }
+            }
+          }
+        }
+      ]
+    },
+    "info": {
+      "type": "object",
+      "required": ["name", "engine_version", "api_version", "instance", "state", "catalogue_version", "limits", "capabilities", "caller"],
+      "properties": {
+        "name": { "type": "string" },
+        "engine_version": { "type": "string" },
+        "api_version": { "type": "string" },
+        "instance": { "$ref": "#/$defs/uuid" },
+        "state": { "$ref": "#/$defs/engine_state" },
+        "catalogue_version": { "type": "string" },
+        "limits": {
+          "type": "object",
+          "required": ["max_params_bytes", "max_waiting_runs", "max_finished_runs_in_snapshot", "max_run_page_size", "max_log_page_lines"],
+          "properties": {
+            "max_params_bytes": { "$ref": "#/$defs/u32" },
+            "max_waiting_runs": { "$ref": "#/$defs/u32" },
+            "max_finished_runs_in_snapshot": { "$ref": "#/$defs/u32" },
+            "max_run_page_size": { "$ref": "#/$defs/u32" },
+            "max_log_page_lines": { "$ref": "#/$defs/u32" }
+          }
+        },
+        "capabilities": { "type": "array", "items": { "type": "string" } },
+        "caller": {
+          "type": "object",
+          "required": ["identity", "roles"],
+          "properties": {
+            "identity": { "type": "string" },
+            "roles": { "type": "array", "items": { "type": "string" } }
+          }
+        }
+      }
+    },
+    "start": {
+      "description": "The first line of a journal: the engine's info and the cursor of the snapshot it starts from.",
+      "type": "object",
+      "required": ["v", "kind", "time", "info", "cursor"],
+      "properties": {
+        "v": { "const": 1 },
+        "kind": { "const": "start" },
+        "time": { "$ref": "#/$defs/instant" },
+        "info": { "$ref": "#/$defs/info" },
+        "cursor": { "$ref": "#/$defs/cursor" }
+      }
+    },
+    "gap": {
+      "description": "Events may be missing here: the subscription lagged, or the journal resynchronized from a new snapshot.",
+      "type": "object",
+      "required": ["v", "kind", "reason", "time", "instance", "last_seq", "resumed_at"],
+      "properties": {
+        "v": { "const": 1 },
+        "kind": { "const": "gap" },
+        "reason": { "enum": ["lagged", "resync"] },
+        "time": { "$ref": "#/$defs/instant" },
+        "instance": { "$ref": "#/$defs/uuid" },
+        "last_seq": { "$ref": "#/$defs/u64" },
+        "missed_from_seq": { "$ref": "#/$defs/u64" },
+        "resumed_at": { "$ref": "#/$defs/cursor" }
+      },
+      "if": { "properties": { "reason": { "const": "lagged" } } },
+      "then": { "required": ["missed_from_seq"] }
+    },
+    "error": {
+      "description": "The last line of a journal that stopped on an error, or the error of a one-shot command: the stable code of the engine error, or connection with the kind of the connection failure.",
+      "type": "object",
+      "required": ["v", "kind", "time", "code", "message"],
+      "properties": {
+        "v": { "const": 1 },
+        "kind": { "const": "error" },
+        "time": { "$ref": "#/$defs/instant" },
+        "code": { "type": "string", "pattern": "^[a-z][a-z0-9_]*$" },
+        "message": { "type": "string" },
+        "connection": {
+          "enum": ["unauthenticated", "server_certificate", "incompatible", "configuration", "other"]
+        }
+      },
+      "if": { "properties": { "code": { "const": "connection" } } },
+      "then": { "required": ["connection"] }
+    },
+    "event_header": {
+      "type": "object",
+      "required": ["v", "kind", "seq", "prev_seq", "instance", "time", "payload"],
+      "properties": {
+        "v": { "const": 1 },
+        "seq": { "$ref": "#/$defs/u64" },
+        "prev_seq": { "$ref": "#/$defs/u64" },
+        "instance": { "$ref": "#/$defs/uuid" },
+        "time": { "$ref": "#/$defs/instant" },
+        "payload": { "type": "object" }
+      }
+    },
+    "event": {
+      "description": "An event of the engine.",
+      "allOf": [{ "$ref": "#/$defs/event_header" }],
+      "oneOf": [
+        {
+          "properties": {
+            "kind": { "const": "run_queued" },
+            "payload": {
+              "required": ["run"],
+              "properties": { "run": { "$ref": "#/$defs/run_summary" } }
+            }
+          }
+        },
+        {
+          "properties": {
+            "kind": { "const": "run_started" },
+            "payload": {
+              "required": ["attempt", "run"],
+              "properties": {
+                "attempt": { "$ref": "#/$defs/u32" },
+                "run": { "$ref": "#/$defs/run_summary" }
+              }
+            }
+          }
+        },
+        {
+          "properties": {
+            "kind": { "const": "run_retrying" },
+            "payload": {
+              "required": ["attempt", "at", "error", "run"],
+              "properties": {
+                "attempt": { "$ref": "#/$defs/u32" },
+                "at": { "$ref": "#/$defs/instant" },
+                "error": { "type": "string" },
+                "run": { "$ref": "#/$defs/run_summary" }
+              }
+            }
+          }
+        },
+        {
+          "properties": {
+            "kind": { "const": "run_finished" },
+            "payload": {
+              "required": ["state", "run"],
+              "properties": {
+                "state": { "$ref": "#/$defs/run_state" },
+                "output_summary": { "type": "string" },
+                "error": { "type": "string" },
+                "run": { "$ref": "#/$defs/run_summary" }
+              }
+            }
+          }
+        },
+        {
+          "properties": {
+            "kind": { "const": "run_progress" },
+            "payload": {
+              "required": ["run_id", "progress"],
+              "properties": {
+                "run_id": { "$ref": "#/$defs/uuid" },
+                "progress": { "$ref": "#/$defs/progress" }
+              }
+            }
+          }
+        },
+        {
+          "properties": {
+            "kind": { "const": "run_log" },
+            "payload": {
+              "required": ["run_id", "record"],
+              "properties": {
+                "run_id": { "$ref": "#/$defs/uuid" },
+                "record": {
+                  "type": "object",
+                  "required": ["attempt", "line", "level", "target", "message", "time"],
+                  "properties": {
+                    "attempt": { "$ref": "#/$defs/u32" },
+                    "line": { "$ref": "#/$defs/u64" },
+                    "level": { "$ref": "#/$defs/log_level" },
+                    "target": { "type": "string" },
+                    "message": { "type": "string" },
+                    "fields": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "required": ["name", "value"],
+                        "properties": {
+                          "name": { "type": "string" },
+                          "value": { "type": "string" }
+                        }
+                      }
+                    },
+                    "time": { "$ref": "#/$defs/instant" }
+                  }
+                }
+              }
+            }
+          }
+        },
+        {
+          "properties": {
+            "kind": { "const": "schedule_changed" },
+            "payload": {
+              "required": ["schedule"],
+              "properties": { "schedule": { "$ref": "#/$defs/schedule_summary" } }
+            }
+          }
+        },
+        {
+          "properties": {
+            "kind": { "const": "schedule_removed" },
+            "payload": {
+              "required": ["schedule_id"],
+              "properties": { "schedule_id": { "$ref": "#/$defs/uuid" } }
+            }
+          }
+        },
+        {
+          "properties": {
+            "kind": { "const": "schedule_fired" },
+            "payload": {
+              "required": ["schedule_id", "summary"],
+              "properties": {
+                "schedule_id": { "$ref": "#/$defs/uuid" },
+                "run_id": { "$ref": "#/$defs/uuid" },
+                "skipped": { "enum": ["overlap", "misfire", "queue_full"] },
+                "summary": { "$ref": "#/$defs/schedule_summary" }
+              }
+            }
+          }
+        },
+        {
+          "properties": {
+            "kind": { "const": "engine_state" },
+            "payload": {
+              "required": ["state"],
+              "properties": { "state": { "$ref": "#/$defs/engine_state" } }
+            }
+          }
+        }
+      ]
+    }
+  }
+}

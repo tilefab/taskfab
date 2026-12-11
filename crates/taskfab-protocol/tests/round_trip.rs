@@ -739,3 +739,112 @@ proptest! {
         }
     }
 }
+
+// ---------------------------------------------------------------------------------------
+// The JSON Lines of the console name what the protocol names (CLIENT §3.9)
+
+/// Every event kind of the protocol has its JSON Lines kind, and every payload (and the
+/// summaries and records it holds) has the fields of its protobuf message, by name.
+#[test]
+fn the_jsonl_form_names_the_protocol_fields() {
+    use std::collections::{BTreeMap, BTreeSet};
+    use std::path::Path;
+
+    use proptest::strategy::ValueTree;
+    use proptest::test_runner::TestRunner;
+
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let files = protox::compile(["taskfab/v1/engine.proto"], [root.join("proto")]).unwrap();
+    let file = files
+        .file
+        .iter()
+        .find(|f| f.package() == "taskfab.v1")
+        .unwrap();
+    let message = |name: &str| {
+        file.message_type
+            .iter()
+            .find(|m| m.name() == name)
+            .unwrap_or_else(|| panic!("no message {name}"))
+    };
+    let fields = |name: &str| -> BTreeSet<String> {
+        message(name)
+            .field
+            .iter()
+            .map(|f| f.name().to_owned())
+            .collect()
+    };
+
+    // The oneof `payload` of `Event`: its field names are the JSON Lines kinds.
+    let event = message("Event");
+    let index = event
+        .oneof_decl
+        .iter()
+        .position(|o| o.name() == "payload")
+        .unwrap();
+    let index = i32::try_from(index).unwrap();
+    let kinds: BTreeMap<String, String> = event
+        .field
+        .iter()
+        .filter(|f| f.oneof_index == Some(index))
+        .map(|f| {
+            let ty = f.type_name().rsplit('.').next().unwrap().to_owned();
+            (f.name().to_owned(), ty)
+        })
+        .collect();
+    let jsonl_kinds: BTreeSet<String> = EventKind::ALL
+        .iter()
+        .map(|k| {
+            serde_json::to_value(k)
+                .unwrap()
+                .as_str()
+                .unwrap()
+                .to_owned()
+        })
+        .collect();
+    assert_eq!(kinds.keys().cloned().collect::<BTreeSet<_>>(), jsonl_kinds);
+
+    // The fields seen in many generated payloads, by kind, and in what they hold.
+    let mut runner = TestRunner::deterministic();
+    let mut seen: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+    let mut add = |name: &str, value: &Value| {
+        if let Value::Object(object) = value {
+            seen.entry(name.to_owned())
+                .or_default()
+                .extend(object.keys().cloned());
+        }
+    };
+    for _ in 0..3000 {
+        let payload = payload().new_tree(&mut runner).unwrap().current();
+        let json = serde_json::to_value(Event::new(
+            EngineInstance::generate(),
+            2,
+            1,
+            Timestamp::UNIX_EPOCH,
+            payload,
+        ))
+        .unwrap();
+        let kind = json["kind"].as_str().unwrap();
+        let body = &json["payload"];
+        add(&kinds[kind], body);
+        for key in ["run", "summary", "schedule"] {
+            if let Some(nested) = body.get(key) {
+                let name = if key == "run" {
+                    "RunSummary"
+                } else {
+                    "ScheduleSummary"
+                };
+                add(name, nested);
+            }
+        }
+        if let Some(record) = body.get("record") {
+            add("LogRecord", record);
+        }
+        if let Some(progress) = body.get("progress") {
+            add("Progress", progress);
+        }
+    }
+    for (name, keys) in &seen {
+        assert_eq!(keys, &fields(name), "the fields of {name}");
+    }
+    assert_eq!(seen.len(), kinds.len() + 4, "{:?}", seen.keys());
+}

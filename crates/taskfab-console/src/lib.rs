@@ -23,6 +23,8 @@ mod console;
 mod display;
 mod ops;
 mod params;
+mod plain;
 
 pub use console::{Console, ConsoleError, ConsoleOptions, Reconnect};
+pub use plain::{PlainError, PlainFormat, PlainOptions};
 pub use taskfab_mirror::{ConnectionError, ConnectionErrorKind, ConnectionState};
