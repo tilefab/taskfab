@@ -399,6 +399,82 @@ async fn pq_prefer_accepts_a_classical_key_exchange() {
     );
 }
 
+/// A certificate source the test can switch.
+struct Switchable(std::sync::Mutex<taskfab_server::ServerCertificate>);
+
+impl taskfab_server::CertificateSource for Switchable {
+    fn current(&self) -> taskfab_server::ServerCertificate {
+        self.0.lock().unwrap().clone()
+    }
+}
+
+impl Pki {
+    /// Another server certificate for `localhost` from the same CA.
+    fn server_certificate(&self) -> (taskfab_server::ServerCertificate, Vec<u8>) {
+        let key = KeyPair::generate().unwrap();
+        let cert = CertificateParams::new(vec!["localhost".to_owned()])
+            .unwrap()
+            .signed_by(&key, &self.issuer)
+            .unwrap();
+        let server = taskfab_server::ServerCertificate::from_pem(
+            cert.pem().as_bytes(),
+            key.serialize_pem().as_bytes(),
+        )
+        .unwrap();
+        (server, cert.der().to_vec())
+    }
+}
+
+#[tokio::test]
+async fn a_certificate_source_is_read_at_each_handshake() {
+    let pki = Pki::new();
+    let (first, first_der) = pki.server_certificate();
+    let (second, second_der) = pki.server_certificate();
+    let source = Arc::new(Switchable(std::sync::Mutex::new(first)));
+    struct Shared(Arc<Switchable>);
+    impl taskfab_server::CertificateSource for Shared {
+        fn current(&self) -> taskfab_server::ServerCertificate {
+            self.0.current()
+        }
+    }
+    let tls = TlsConfig::from_source(Shared(Arc::clone(&source)));
+    let (handle, _, _) = tls_server(&pki, tls, true).await;
+    let addr = handle.local_addrs()[0];
+    let presented =
+        |stream: &TlsStream<TcpStream>| stream.get_ref().1.peer_certificates().unwrap()[0].to_vec();
+    let config = || pki.client_config(None, None, TLS13, &[b"h2"]);
+    let before = tls_connect(addr, config()).await.unwrap();
+    assert_eq!(presented(&before), first_der);
+    *source.0.lock().unwrap() = second;
+    let after = tls_connect(addr, config()).await.unwrap();
+    assert_eq!(presented(&after), second_der);
+}
+
+#[test]
+fn a_key_that_does_not_match_its_certificate_is_refused() {
+    let pki = Pki::new();
+    let other = KeyPair::generate().unwrap();
+    let result = TlsConfig::from_pem(pki.server_pem.as_bytes(), other.serialize_pem().as_bytes());
+    assert!(
+        matches!(result, Err(ServerError::Config { .. })),
+        "{result:?}"
+    );
+}
+
+#[tokio::test]
+async fn a_client_without_alpn_is_served_http2() {
+    let pki = Pki::new();
+    let (handle, _, ids) = tls_server(&pki, pki.server_tls(), true).await;
+    let config = pki.client_config(None, None, TLS13, &[]);
+    let stream = tls_connect(handle.local_addrs()[0], config).await.unwrap();
+    assert_eq!(stream.get_ref().1.alpn_protocol(), None);
+    let mut client = EngineClient::new(channel_over(stream).await);
+    client
+        .get_info(with_token(pb::GetInfoRequest {}, &ids.observer))
+        .await
+        .unwrap();
+}
+
 // ---------------------------------------------------------------------------------------
 // Unix socket
 

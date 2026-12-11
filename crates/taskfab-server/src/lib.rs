@@ -22,4 +22,4 @@ pub use auth::{CertField, Identity, Rpc};
 pub use error::ServerError;
 pub use limits::ServerLimits;
 pub use server::{Server, ServerBuilder, ServerHandle};
-pub use tls::{PqPolicy, TlsConfig};
+pub use tls::{CertificateSource, PqPolicy, ServerCertificate, TlsConfig};

@@ -45,6 +45,8 @@ pub struct ServerLimits {
     pub submission_burst: u32,
     /// The TLS handshake: 10 s.
     pub handshake_timeout: Duration,
+    /// A connection without a call or stream is closed after: 10 min.
+    pub idle_timeout: Duration,
     /// How often the token of an open stream is checked again: every minute.
     pub stream_token_check: Duration,
     /// The audit sink's queue: 10 000 records.
@@ -74,6 +76,7 @@ impl Default for ServerLimits {
             submissions_per_second: 20,
             submission_burst: 100,
             handshake_timeout: Duration::from_secs(10),
+            idle_timeout: Duration::from_secs(600),
             stream_token_check: Duration::from_secs(60),
             audit_queue: 10_000,
             audit_counters: 10_000,
@@ -122,6 +125,13 @@ impl ServerLimits {
     pub fn submissions(mut self, per_second: u32, burst: u32) -> Self {
         self.submissions_per_second = per_second;
         self.submission_burst = burst;
+        self
+    }
+
+    /// Sets how long a connection without a call or stream stays open.
+    #[must_use]
+    pub fn idle_timeout(mut self, idle: Duration) -> Self {
+        self.idle_timeout = idle;
         self
     }
 
@@ -231,6 +241,11 @@ pub(crate) struct Budgets {
 }
 
 impl Budgets {
+    /// How long a connection without a call or stream stays open.
+    pub(crate) fn idle_timeout(&self) -> Duration {
+        self.limits.idle_timeout
+    }
+
     pub(crate) fn new(limits: ServerLimits) -> Arc<Self> {
         Arc::new(Self {
             limits,

@@ -2,8 +2,10 @@
 
 use std::io;
 use std::pin::Pin;
-use std::sync::Arc;
-use std::task::{Context, Poll};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex, PoisonError};
+use std::task::{Context, Poll, Waker};
+use std::time::{Duration, Instant};
 
 use tokio::io::{AsyncRead, AsyncWrite, DuplexStream, ReadBuf};
 use tokio::net::TcpStream;
@@ -40,6 +42,109 @@ pub(crate) struct PeerInfo {
     pub(crate) cert: Option<Result<Identity, CertIdentityError>>,
     /// The connection's place in its pool and its binding to an identity.
     pub(crate) slot: Arc<ConnectionSlot>,
+    /// Its calls in progress, for the idle timeout.
+    pub(crate) activity: Arc<Activity>,
+}
+
+/// The calls in progress on a connection: one without any for the idle timeout is closed
+/// (API §9.4).
+#[derive(Debug)]
+pub(crate) struct Activity {
+    active: AtomicUsize,
+    last: Mutex<Instant>,
+    closed: AtomicBool,
+    reader: Mutex<Option<Waker>>,
+}
+
+impl Activity {
+    /// The activity of a new connection, watched by a task that closes it once it has been
+    /// idle for `timeout`. The task ends with the connection.
+    pub(crate) fn watch(timeout: Duration) -> Arc<Self> {
+        let activity = Arc::new(Self {
+            active: AtomicUsize::new(0),
+            last: Mutex::new(Instant::now()),
+            closed: AtomicBool::new(false),
+            reader: Mutex::new(None),
+        });
+        let weak = Arc::downgrade(&activity);
+        tokio::spawn(async move {
+            let mut wait = timeout;
+            loop {
+                tokio::time::sleep(wait).await;
+                let Some(activity) = weak.upgrade() else {
+                    break;
+                };
+                match activity.idle_for() {
+                    Some(idle) if idle >= timeout => {
+                        tracing::debug!(target: "taskfab_server", "closing an idle connection");
+                        activity.close();
+                        break;
+                    }
+                    Some(idle) => wait = timeout - idle,
+                    None => wait = timeout,
+                }
+            }
+        });
+        activity
+    }
+
+    /// Marks a call in progress until the returned value is dropped.
+    pub(crate) fn begin(self: &Arc<Self>) -> Busy {
+        self.active.fetch_add(1, Ordering::SeqCst);
+        self.touch();
+        Busy(Arc::clone(self))
+    }
+
+    fn touch(&self) {
+        *self.last.lock().unwrap_or_else(PoisonError::into_inner) = Instant::now();
+    }
+
+    /// How long the connection has been without a call; `None` while one is in progress.
+    fn idle_for(&self) -> Option<Duration> {
+        if self.active.load(Ordering::SeqCst) > 0 {
+            return None;
+        }
+        Some(
+            self.last
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .elapsed(),
+        )
+    }
+
+    fn close(&self) {
+        self.closed.store(true, Ordering::SeqCst);
+        if let Some(waker) = self
+            .reader
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .take()
+        {
+            waker.wake();
+        }
+    }
+
+    fn is_closed(&self) -> bool {
+        self.closed.load(Ordering::SeqCst)
+    }
+
+    fn register(&self, waker: &Waker) {
+        let mut reader = self.reader.lock().unwrap_or_else(PoisonError::into_inner);
+        if !reader.as_ref().is_some_and(|w| w.will_wake(waker)) {
+            *reader = Some(waker.clone());
+        }
+    }
+}
+
+/// A call in progress on a connection.
+#[derive(Debug)]
+pub(crate) struct Busy(Arc<Activity>);
+
+impl Drop for Busy {
+    fn drop(&mut self) {
+        self.0.touch();
+        self.0.active.fetch_sub(1, Ordering::SeqCst);
+    }
 }
 
 enum Io {
@@ -105,7 +210,10 @@ impl Connected for Conn {
 
 macro_rules! delegate {
     ($self:ident, $s:ident => $call:expr) => {
-        match &mut $self.get_mut().io {
+        delegate!(@io $self.get_mut().io, $s => $call)
+    };
+    (@io $io:expr, $s:ident => $call:expr) => {
+        match &mut $io {
             Io::Tcp($s) => $call,
             Io::Tls($s) => $call,
             #[cfg(unix)]
@@ -121,7 +229,13 @@ impl AsyncRead for Conn {
         cx: &mut Context<'_>,
         buf: &mut ReadBuf<'_>,
     ) -> Poll<io::Result<()>> {
-        delegate!(self, s => Pin::new(s).poll_read(cx, buf))
+        let this = self.get_mut();
+        // An idle connection reads as closed: the HTTP/2 server ends it.
+        if this.info.activity.is_closed() {
+            return Poll::Ready(Ok(()));
+        }
+        this.info.activity.register(cx.waker());
+        delegate!(@io this.io, s => Pin::new(s).poll_read(cx, buf))
     }
 }
 

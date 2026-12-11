@@ -20,7 +20,7 @@ use crate::audit::{AuditRecord, Auditor};
 use crate::auth::roles::Rights;
 use crate::auth::tokens::TokenCheck;
 use crate::auth::{AuthState, Identity, Rpc};
-use crate::conn::{PeerInfo, Transport};
+use crate::conn::{Busy, PeerInfo, Transport};
 use crate::limits::{Binding, Budgets, Exceeded, Guard, ServerLimits};
 
 /// The mark a gRPC-Web call carries in its extensions.
@@ -90,6 +90,8 @@ struct Caller {
     /// The name of the token that authenticated the call, if one did.
     token: Option<String>,
     cx: CallContext,
+    /// Keeps the connection from the idle timeout while the call or its stream lasts.
+    _busy: Arc<Busy>,
 }
 
 /// The bearer token of a call: `None` without an `authorization` header.
@@ -233,6 +235,7 @@ impl EngineService {
             rights,
             token: token_name,
             cx,
+            _busy: Arc::new(info.activity.begin()),
         })
     }
 
@@ -474,6 +477,9 @@ impl EngineService {
         let shared = Arc::clone(&self.shared);
         let mut shutdown = shared.shutdown.clone();
         tokio::spawn(async move {
+            // The whole caller, not only the fields the loop reads: it holds the stream's
+            // place in the connection's activity.
+            let caller = caller;
             let _guard = guard;
             let mut check = tokio::time::interval(shared.limits.stream_token_check);
             check.tick().await;

@@ -719,3 +719,36 @@ async fn a_shutdown_ends_the_open_streams() {
         .unwrap()
         .unwrap();
 }
+
+#[tokio::test]
+async fn an_idle_connection_is_closed() {
+    let fake = Fake::new();
+    let ids = Identities::new();
+    let limits = ServerLimits::default().idle_timeout(Duration::from_millis(300));
+    let (handle, _) = memory_server(&fake, &ids, limits).await;
+
+    let mut idle = memory_client(&handle).await;
+    invoke(&mut idle, Rpc::GetInfo, &ids.observer, &fake)
+        .await
+        .unwrap();
+
+    // A connection with an open stream is not idle.
+    let mut busy = memory_client(&handle).await;
+    let mut stream = busy
+        .subscribe(subscribe_request(&fake, &ids.observer))
+        .await
+        .unwrap()
+        .into_inner();
+
+    tokio::time::sleep(Duration::from_millis(900)).await;
+    let status = invoke(&mut idle, Rpc::GetInfo, &ids.observer, &fake)
+        .await
+        .unwrap_err();
+    assert_eq!(status.code(), Code::Unavailable, "{status:?}");
+
+    fake.publish(1).await;
+    assert!(stream.message().await.unwrap().is_some());
+    invoke(&mut busy, Rpc::GetInfo, &ids.observer, &fake)
+        .await
+        .unwrap();
+}

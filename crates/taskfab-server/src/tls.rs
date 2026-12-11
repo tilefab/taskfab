@@ -1,32 +1,40 @@
 //! TLS (TRANSPORT §5): TLS 1.3 only, through `rustls` with the `aws-lc-rs` provider; the
 //! hybrid post-quantum group X25519MLKEM768 first; mutual TLS when a client CA is given;
-//! ALPN `h2`, and `http/1.1` when gRPC-Web is served.
+//! ALPN `h2`, and `http/1.1` when gRPC-Web is served; the certificate from a
+//! [`CertificateSource`], read at every handshake.
 
+use std::fmt;
 use std::path::Path;
 use std::sync::Arc;
 
 use rustls::crypto::aws_lc_rs::{self, kx_group};
 use rustls::pki_types::pem::PemObject;
 use rustls::pki_types::{CertificateDer, PrivateKeyDer};
-use rustls::server::WebPkiClientVerifier;
+use rustls::server::{ClientHello, ResolvesServerCert, WebPkiClientVerifier};
+use rustls::sign::CertifiedKey;
 use rustls::{RootCertStore, ServerConfig};
 pub use taskfab_protocol::PqPolicy;
 
 use crate::auth::CertField;
 use crate::error::ServerError;
 
-/// The TLS configuration of the TCP listeners.
-#[derive(Debug)]
-pub struct TlsConfig {
-    chain: Vec<CertificateDer<'static>>,
-    key: PrivateKeyDer<'static>,
-    client_ca: Option<RootCertStore>,
-    pq: PqPolicy,
-    field: CertField,
+/// A server certificate: its chain and the private key that matches it.
+#[derive(Clone)]
+pub struct ServerCertificate {
+    key: Arc<CertifiedKey>,
 }
 
-impl TlsConfig {
-    /// The server's certificate chain and private key, from PEM files.
+impl fmt::Debug for ServerCertificate {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ServerCertificate")
+            .field("chain", &self.key.cert.len())
+            .finish_non_exhaustive()
+    }
+}
+
+impl ServerCertificate {
+    /// A chain and its private key, from PEM files. On Unix, a key file readable by group
+    /// or others is refused.
     pub fn from_pem_files(
         cert: impl AsRef<Path>,
         key: impl AsRef<Path>,
@@ -43,7 +51,7 @@ impl TlsConfig {
         })
     }
 
-    /// The server's certificate chain and private key, as PEM text.
+    /// A chain and its private key, as PEM text; the key must match the first certificate.
     pub fn from_pem(cert_pem: &[u8], key_pem: &[u8]) -> Result<Self, ServerError> {
         let chain = CertificateDer::pem_slice_iter(cert_pem)
             .collect::<Result<Vec<_>, _>>()
@@ -56,16 +64,90 @@ impl TlsConfig {
         }
         let key = PrivateKeyDer::from_pem_slice(key_pem)
             .map_err(|e| ServerError::config("server private key", e.to_string()))?;
-        let config = Self {
-            chain,
-            key,
+        let key = CertifiedKey::from_der(chain, key, &aws_lc_rs::default_provider())
+            .map_err(|e| ServerError::config("server certificate", e.to_string()))?;
+        Ok(Self { key: Arc::new(key) })
+    }
+}
+
+/// Where the TLS listeners take the server's certificate, at every handshake.
+///
+/// [`TlsConfig::from_pem_files`] gives a fixed one: a new certificate then needs a
+/// restart. An application that renews its certificate gives its own source, which returns
+/// the current one; connections already open keep theirs.
+pub trait CertificateSource: Send + Sync + 'static {
+    /// The certificate for a new connection.
+    fn current(&self) -> ServerCertificate;
+}
+
+impl CertificateSource for ServerCertificate {
+    fn current(&self) -> ServerCertificate {
+        self.clone()
+    }
+}
+
+/// The `rustls` side of a [`CertificateSource`].
+struct Resolver(Arc<dyn CertificateSource>);
+
+impl fmt::Debug for Resolver {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("Resolver")
+    }
+}
+
+impl ResolvesServerCert for Resolver {
+    fn resolve(&self, _hello: ClientHello<'_>) -> Option<Arc<CertifiedKey>> {
+        Some(self.0.current().key)
+    }
+}
+
+/// The TLS configuration of the TCP listeners.
+pub struct TlsConfig {
+    source: Arc<dyn CertificateSource>,
+    client_ca: Option<RootCertStore>,
+    pq: PqPolicy,
+    field: CertField,
+}
+
+impl fmt::Debug for TlsConfig {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("TlsConfig")
+            .field(
+                "client_ca",
+                &self.client_ca.as_ref().map(RootCertStore::len),
+            )
+            .field("pq", &self.pq)
+            .field("field", &self.field)
+            .finish_non_exhaustive()
+    }
+}
+
+impl TlsConfig {
+    /// The server's certificate chain and private key, from PEM files.
+    pub fn from_pem_files(
+        cert: impl AsRef<Path>,
+        key: impl AsRef<Path>,
+    ) -> Result<Self, ServerError> {
+        Ok(Self::from_source(ServerCertificate::from_pem_files(
+            cert, key,
+        )?))
+    }
+
+    /// The server's certificate chain and private key, as PEM text.
+    pub fn from_pem(cert_pem: &[u8], key_pem: &[u8]) -> Result<Self, ServerError> {
+        Ok(Self::from_source(ServerCertificate::from_pem(
+            cert_pem, key_pem,
+        )?))
+    }
+
+    /// The server's certificate from `source`, read at every handshake.
+    pub fn from_source(source: impl CertificateSource) -> Self {
+        Self {
+            source: Arc::new(source),
             client_ca: None,
             pq: PqPolicy::default(),
             field: CertField::default(),
-        };
-        // Checks now that the key matches the certificate.
-        config.server_config(false, false)?;
-        Ok(config)
+        }
     }
 
     /// Enables mutual TLS: clients present a certificate signed by a CA of this PEM file.
@@ -153,9 +235,7 @@ impl TlsConfig {
             }
             None => builder.with_no_client_auth(),
         };
-        let mut config = builder
-            .with_single_cert(self.chain.clone(), self.key.clone_key())
-            .map_err(|e| ServerError::config("server certificate", e.to_string()))?;
+        let mut config = builder.with_cert_resolver(Arc::new(Resolver(Arc::clone(&self.source))));
         config.alpn_protocols = vec![b"h2".to_vec()];
         if web {
             config.alpn_protocols.push(b"http/1.1".to_vec());
