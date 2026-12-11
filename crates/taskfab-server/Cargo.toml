@@ -32,6 +32,14 @@ tower-http = { workspace = true, optional = true }
 tracing.workspace = true
 x509-parser.workspace = true
 
+[dev-dependencies]
+hyper-util.workspace = true
+prost-types.workspace = true
+rcgen.workspace = true
+tokio = { workspace = true, features = ["macros", "rt-multi-thread", "io-util"] }
+tokio-rustls.workspace = true
+tonic = { workspace = true, features = ["channel"] }
+
 [target.'cfg(unix)'.dependencies]
 rustix = { workspace = true, features = ["net"] }
 
