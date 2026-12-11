@@ -20,6 +20,10 @@ pub(crate) enum Transport {
     /// Plaintext TCP on a loopback address (`allow_insecure_loopback`).
     Loopback,
     /// The Unix socket: the peer's user id from the kernel.
+    #[cfg_attr(
+        not(unix),
+        allow(dead_code, reason = "Unix sockets are accepted on Unix only")
+    )]
     Unix(u32),
     /// An in-process connection (`ServerHandle::connect_in_memory`), treated as loopback.
     Memory,

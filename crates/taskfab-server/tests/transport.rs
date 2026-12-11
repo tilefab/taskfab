@@ -19,9 +19,7 @@ use rustls::pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer, Serve
 use rustls::{ClientConfig, RootCertStore};
 use taskfab_protocol::pb;
 use taskfab_protocol::pb::engine_client::EngineClient;
-use taskfab_server::{
-    PqPolicy, Role, RoleMap, Server, ServerError, ServerHandle, ServerLimits, TlsConfig,
-};
+use taskfab_server::{PqPolicy, Role, Server, ServerError, ServerHandle, ServerLimits, TlsConfig};
 use tokio::net::TcpStream;
 use tokio_rustls::TlsConnector;
 use tokio_rustls::client::TlsStream;
@@ -413,7 +411,7 @@ async fn the_unix_socket_identifies_its_peer_by_uid() {
         .listen_unix(&path)
         .unix_socket_local_trust(true)
         .roles(
-            RoleMap::default()
+            taskfab_server::RoleMap::default()
                 .grant(&format!("uid:{uid}"), Role::Admin)
                 .unwrap(),
         )
