@@ -89,3 +89,14 @@ Rust version, a change of the protocol (its minor version), a migration of the
 - `taskfab-api`: in the JSON Lines, the field `skipped_reason` of `schedule_fired` is named
   `skipped`, as in the protocol; a `taskfab-protocol` test checks that every event kind and
   payload field has the same name in both.
+- `taskfab-console`: one-shot mode, `Console::command(api, words, CommandOptions)`, runs one
+  command given as words and returns its exit code: 0 success, 1 the run failed, timed out or
+  was cancelled, 2 a usage error (including a confirmation needed without `--yes`), 3 not
+  allowed (refused by the engine, or locally by the caller's roles, without a call), 4
+  unavailable, 5 the run was interrupted or lost by an engine restarted without a persistent
+  store, 6 `--timeout` reached, 130 Ctrl+C (the followed run goes on). With
+  `CommandOutput::Json`, results and errors are JSON objects on stdout; in text, errors go to
+  stderr. A secret parameter is given as `key=env:VARIABLE`.
+- `taskfab-console`: following a run's logs (`run --follow`, `logs -f`) no longer sends a
+  line number as a page token, which the engine refused when the stream had to be read
+  again.

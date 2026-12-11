@@ -12,6 +12,8 @@ pub(crate) struct Converted {
     pub(crate) holds_secret: bool,
     /// The secret parameters given as `key=?`, to ask for without echo.
     pub(crate) asks: Vec<String>,
+    /// The secrets given as `key=env:VARIABLE`: read from the environment (one-shot mode).
+    pub(crate) from_env: Vec<(String, String)>,
 }
 
 /// The schema of property `key`, if the schema names it.
@@ -98,8 +100,10 @@ pub(crate) fn convert(
     let mut object = Map::new();
     let mut holds_secret = false;
     let mut asks = Vec::new();
+    let mut from_env = Vec::new();
     for (key, text) in pairs {
-        if object.contains_key(key) || asks.contains(key) {
+        if object.contains_key(key) || asks.contains(key) || from_env.iter().any(|(k, _)| k == key)
+        {
             return Err(format!("parameter {key} given twice"));
         }
         let secret = secrets.as_ref().is_some_and(|s| s.touches_property(key));
@@ -112,6 +116,10 @@ pub(crate) fn convert(
             asks.push(key.clone());
             continue;
         }
+        if secret && let Some(variable) = text.strip_prefix("env:") {
+            from_env.push((key.clone(), variable.to_owned()));
+            continue;
+        }
         holds_secret |= secret;
         object.insert(key.clone(), convert_one(key, text, property(schema, key))?);
     }
@@ -119,6 +127,7 @@ pub(crate) fn convert(
         value: Value::Object(object),
         holds_secret,
         asks,
+        from_env,
     })
 }
 
