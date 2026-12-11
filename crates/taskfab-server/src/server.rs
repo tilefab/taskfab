@@ -529,10 +529,12 @@ async fn accept_tcp(
                 let field = *field;
                 let incoming = incoming.clone();
                 tokio::spawn(async move {
-                    let tls = match tokio::time::timeout(handshake, acceptor.accept(stream)).await {
+                    let accept = acceptor.accept(stream).into_fallible();
+                    let tls = match tokio::time::timeout(handshake, accept).await {
                         Ok(Ok(tls)) => tls,
-                        Ok(Err(e)) => {
+                        Ok(Err((e, stream))) => {
                             tracing::debug!(target: "taskfab_server", %peer, error = %e, "TLS handshake failed");
+                            linger(stream).await;
                             return;
                         }
                         Err(_) => {
@@ -557,6 +559,24 @@ async fn accept_tcp(
             }
         }
     }
+}
+
+/// How long a refused connection is drained before it is closed.
+const LINGER: Duration = Duration::from_secs(1);
+
+/// Closes a connection whose TLS handshake failed so that the client reads the alert: in
+/// TLS 1.3 the client has already sent its first request when the server refuses its
+/// certificate, and closing a socket with unread data resets it, which can destroy the
+/// alert before the client reads it. The write side is shut first, then what the client
+/// sends is drained until it closes, for at most [`LINGER`].
+async fn linger(mut stream: tokio::net::TcpStream) {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let _ = stream.shutdown().await;
+    let _ = tokio::time::timeout(LINGER, async {
+        let mut buffer = [0u8; 4096];
+        while matches!(stream.read(&mut buffer).await, Ok(n) if n > 0) {}
+    })
+    .await;
 }
 
 #[cfg(unix)]
