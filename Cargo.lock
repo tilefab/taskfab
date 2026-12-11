@@ -2018,11 +2018,15 @@ dependencies = [
  "serde",
  "serde_json",
  "taskfab-api",
+ "taskfab-console",
+ "taskfab-core",
  "taskfab-mirror",
  "thiserror",
  "tilefab",
  "tokio",
+ "tokio-stream",
  "tracing",
+ "tracing-subscriber",
 ]
 
 [[package]]
@@ -2231,6 +2235,7 @@ dependencies = [
  "crossterm",
  "tilefab-core",
  "tracing",
+ "unicode-segmentation",
 ]
 
 [[package]]

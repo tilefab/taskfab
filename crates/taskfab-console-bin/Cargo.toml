@@ -11,6 +11,8 @@ description = "The taskfab-console binary: command line, profiles and remote mod
 [[bin]]
 name = "taskfab-console"
 path = "src/main.rs"
+# The binary has no API to document, and its name would collide with the library's docs.
+doc = false
 
 [dependencies]
 taskfab-api.workspace = true
