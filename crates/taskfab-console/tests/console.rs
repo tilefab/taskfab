@@ -125,6 +125,39 @@ impl Screen {
         self.key(KeyCode::Enter, KeyModifiers::NONE);
     }
 
+    /// Waits until no operation runs: `filter`, a local command, is refused while one does.
+    async fn idle(&self) {
+        let deadline = std::time::Instant::now() + Duration::from_secs(10);
+        loop {
+            let (shown, refused) = (
+                self.count("showing tasks"),
+                self.count("a command is running"),
+            );
+            self.type_line("filter");
+            loop {
+                if self.count("showing tasks") > shown {
+                    return;
+                }
+                if self.count("a command is running") > refused {
+                    break;
+                }
+                assert!(
+                    std::time::Instant::now() < deadline,
+                    "never idle:\n{}",
+                    self.text()
+                );
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    }
+
+    /// Types a command once the previous one has ended.
+    async fn command(&self, line: &str) {
+        self.idle().await;
+        self.type_line(line);
+    }
+
     fn ctrl(&self, c: char) {
         self.key(KeyCode::Char(c), KeyModifiers::CONTROL);
     }
@@ -183,13 +216,13 @@ async fn in_process_the_prompt_has_no_connection_state() {
     let screen = Screen::open(engine.api(), ConsoleOptions::default()).await;
     screen.expect("engine-a ›").await;
     assert!(!screen.text().contains("reconnecting"));
-    screen.type_line("reconnect");
+    screen.command("reconnect").await;
     screen
         .expect("reconnect does not apply: this console runs in process")
         .await;
-    screen.type_line("status");
+    screen.command("status").await;
     screen.expect("connection  in process").await;
-    screen.type_line("quit");
+    screen.command("quit").await;
     screen.ended().await;
 }
 
@@ -198,12 +231,12 @@ async fn run_wait_tasks_runs_and_show() {
     let gate = Arc::new(Semaphore::new(0));
     let engine = engine(&gate).await;
     let screen = Screen::open(engine.api(), ConsoleOptions::default()).await;
-    screen.type_line("run ok --wait");
+    screen.command("run ok --wait").await;
     screen.expect("Succeeded in").await;
     screen.expect("\"42 pages\"").await;
-    screen.type_line("tasks");
+    screen.command("tasks").await;
     screen.expect("Succeeds at once").await;
-    screen.type_line("runs --state succeeded");
+    screen.command("runs --state succeeded").await;
     screen.expect("succeeded").await;
     let run = engine
         .api()
@@ -217,12 +250,16 @@ async fn run_wait_tasks_runs_and_show() {
         .items[0]
         .id;
     let hex: String = run.to_string().replace('-', "");
-    screen.type_line(&format!("show {}", &hex[hex.len() - 10..]));
+    screen
+        .command(&format!("show {}", &hex[hex.len() - 10..]))
+        .await;
     screen.expect(&format!("run         {run}")).await;
     // An argument refused locally, before any call.
-    screen.type_line("run ok --wait --timeout 30");
+    screen.command("run ok --wait --timeout 30").await;
     screen.expect("invalid duration \"30\"").await;
-    screen.type_line("schedule create ok --every 5m --misfire fire-all=0");
+    screen
+        .command("schedule create ok --every 5m --misfire fire-all=0")
+        .await;
     screen.expect("invalid misfire policy").await;
     screen.ctrl('d');
     screen.ended().await;
@@ -233,7 +270,7 @@ async fn ctrl_c_ends_the_follow_not_the_run() {
     let gate = Arc::new(Semaphore::new(0));
     let engine = engine(&gate).await;
     let screen = Screen::open(engine.api(), ConsoleOptions::default()).await;
-    screen.type_line("run hold --follow");
+    screen.command("run hold --follow").await;
     screen.expect("submitted").await;
     // A new command is refused while the operation runs.
     screen.type_line("runs");
@@ -252,11 +289,11 @@ async fn ctrl_c_ends_the_follow_not_the_run() {
         .unwrap();
     assert_eq!(runs.items[0].state, RunState::Running);
     // The prompt is usable again.
-    screen.type_line("runs");
+    screen.command("runs").await;
     screen.expect("running").await;
     gate.add_permits(1);
     screen.expect("finished  Succeeded").await;
-    screen.type_line("quit");
+    screen.command("quit").await;
     screen.ended().await;
 }
 
@@ -274,7 +311,7 @@ async fn confirmations() {
     let hex: String = run.to_string().replace('-', "");
     let suffix = &hex[hex.len() - 8..];
     screen.expect(&format!("{suffix}  started")).await;
-    screen.type_line(&format!("cancel {suffix}"));
+    screen.command(&format!("cancel {suffix}")).await;
     screen
         .expect("was started by tester: cancel it? [y/N]")
         .await;
@@ -284,12 +321,12 @@ async fn confirmations() {
         api.get_run(&cx(), run).await.unwrap().state,
         RunState::Running
     );
-    screen.type_line(&format!("cancel {suffix}"));
+    screen.command(&format!("cancel {suffix}")).await;
     screen.expect_count("cancel it? [y/N]", 2).await;
     screen.type_line("y");
     screen.expect(&format!("run {suffix} cancelled")).await;
     // A run of the console's own actor is cancelled at once.
-    screen.type_line("run hold");
+    screen.command("run hold").await;
     screen.expect_count("submitted", 1).await;
     let own = api
         .list_runs(
@@ -302,21 +339,23 @@ async fn confirmations() {
         .items[0]
         .id;
     let own_hex: String = own.to_string().replace('-', "");
-    screen.type_line(&format!("cancel {}", &own_hex[own_hex.len() - 8..]));
+    screen
+        .command(&format!("cancel {}", &own_hex[own_hex.len() - 8..]))
+        .await;
     screen
         .expect(&format!("run {} cancelled", &own_hex[own_hex.len() - 8..]))
         .await;
     // A schedule deletion; a code schedule cannot be deleted, but the question comes first.
-    screen.type_line("schedule delete hourly");
+    screen.command("schedule delete hourly").await;
     screen.expect("delete schedule hourly? [y/N]").await;
     screen.ctrl('c');
     screen.expect("not confirmed").await;
     // Shutdown.
-    screen.type_line("shutdown --drain 0s");
+    screen.command("shutdown --drain 0s").await;
     screen.expect("shut down the engine engine-a").await;
     screen.type_line("no");
     screen.expect_count("not confirmed", 3).await;
-    screen.type_line("shutdown --drain 0s");
+    screen.command("shutdown --drain 0s").await;
     screen
         .expect_count("shut down the engine engine-a", 2)
         .await;
@@ -339,16 +378,18 @@ async fn a_secret_never_reaches_the_history() {
     let engine = engine(&gate).await;
     let path = history_file("secret");
     let screen = Screen::open(engine.api(), ConsoleOptions::default().history(&path)).await;
-    screen.type_line("run login user=me password=hunter2 --wait");
+    screen
+        .command("run login user=me password=hunter2 --wait")
+        .await;
     screen.expect("Succeeded").await;
-    screen.type_line("run ok --wait");
+    screen.command("run ok --wait").await;
     screen.expect("\"42 pages\"").await;
     // `key=?` is only for a secret, and asks for it.
-    screen.type_line("run login user=?");
+    screen.command("run login user=?").await;
     screen.expect("user is not a secret").await;
-    screen.type_line("run login password=?");
+    screen.command("run login password=?").await;
     screen.expect("a secret cannot be asked for here yet").await;
-    screen.type_line("quit");
+    screen.command("quit").await;
     screen.ended().await;
     let history = std::fs::read_to_string(&path).unwrap_or_default();
     assert!(history.contains("run ok --wait"), "{history}");
@@ -360,14 +401,14 @@ async fn values_are_cleaned_on_screen() {
     let gate = Arc::new(Semaphore::new(0));
     let engine = engine(&gate).await;
     let screen = Screen::open(engine.api(), ConsoleOptions::default()).await;
-    screen.type_line("run noisy --wait");
+    screen.command("run noisy --wait").await;
     screen.expect("noisy done").await;
     // The log line arrives through the second subscription (warn and above). The engine
     // replaced the controls with U+FFFD, shown as they are, and split the message at its
     // line break.
     screen.expect("warn  slow\u{fffd}disk\u{fffd}x").await;
     screen.expect("warn  end").await;
-    screen.type_line("quit");
+    screen.command("quit").await;
     screen.ended().await;
 }
 
@@ -376,9 +417,9 @@ async fn run_key_and_not_before() {
     let gate = Arc::new(Semaphore::new(0));
     let engine = engine(&gate).await;
     let screen = Screen::open(engine.api(), ConsoleOptions::default()).await;
-    screen.type_line("run hold --key nightly-1");
+    screen.command("run hold --key nightly-1").await;
     screen.expect("submitted").await;
-    screen.type_line("run hold --key nightly-1");
+    screen.command("run hold --key nightly-1").await;
     screen.expect("was already submitted with this key").await;
     let runs = engine
         .api()
@@ -394,12 +435,12 @@ async fn run_key_and_not_before() {
     let far = taskfab_api::jiff::Timestamp::now()
         .checked_add(taskfab_api::jiff::SignedDuration::from_hours(367 * 24))
         .unwrap();
-    screen.type_line(&format!("run ok --not-before {far}"));
+    screen.command(&format!("run ok --not-before {far}")).await;
     screen.expect("error:").await;
     let near = taskfab_api::jiff::Timestamp::now()
         .checked_add(taskfab_api::jiff::SignedDuration::from_hours(1))
         .unwrap();
-    screen.type_line(&format!("run ok --not-before {near}"));
+    screen.command(&format!("run ok --not-before {near}")).await;
     // The third: "was already submitted" counts too.
     screen.expect_count("submitted", 3).await;
     let page = engine
@@ -415,7 +456,7 @@ async fn run_key_and_not_before() {
         page.items[0].not_before.map(|t| t.as_second()),
         Some(near.as_second())
     );
-    screen.type_line("quit");
+    screen.command("quit").await;
     screen.ended().await;
 }
 

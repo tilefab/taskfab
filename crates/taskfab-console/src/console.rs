@@ -329,12 +329,17 @@ impl Runner {
                     None
                 }
                 Step::Tick => {
-                    self.on_tick().await;
+                    self.on_tick();
                     None
                 }
             };
             if let Some(message) = quit {
                 break message;
+            }
+            // The second subscription, closed by `filter`, a lag or a broken stream, is
+            // opened again at once: a live log line is never replayed.
+            if self.synced && self.logs_on && self.logs.is_none() && !self.state().stale {
+                self.open_logs().await;
             }
         };
         // An operation still running ends with the console.
@@ -882,16 +887,13 @@ impl Runner {
                 self.logs = None;
             }
             Some(Ok(_)) => {}
-            // Opened again at the next tick.
+            // Opened again by the loop.
             Some(Err(_)) | None => self.logs = None,
         }
     }
 
-    async fn on_tick(&mut self) {
+    fn on_tick(&mut self) {
         self.tick = self.tick.wrapping_add(1);
         self.refresh_rows();
-        if self.synced && self.logs.is_none() && self.logs_on && !self.state().stale {
-            self.open_logs().await;
-        }
     }
 }
