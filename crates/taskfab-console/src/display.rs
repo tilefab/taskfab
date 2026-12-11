@@ -397,9 +397,8 @@ pub(crate) fn table(headers: &[&str], rows: &[Vec<String>], width: usize) -> Vec
     lines
 }
 
-/// The plain text of a line, for tests and logs.
-#[cfg(test)]
-pub(crate) fn text_of(line: &Line<'_>) -> String {
+/// The plain text of a line, without its styles.
+pub(crate) fn plain_text(line: &Line<'_>) -> String {
     line.spans.iter().map(|s| s.content.as_ref()).collect()
 }
 
@@ -454,7 +453,7 @@ mod tests {
             },
         );
         let line = event_line(&event, &TimeZone::UTC, &MirrorState::default()).unwrap();
-        let text = text_of(&line);
+        let text = plain_text(&line);
         assert!(
             text.ends_with("finished  Failed  \"ok↵x\"  bad[2Jgnirts↵next"),
             "{text}"
@@ -476,12 +475,12 @@ mod tests {
     fn tables_drop_columns_from_the_right() {
         let rows = vec![vec!["backup".to_owned(), "a long description".to_owned()]];
         let wide = table(&["task", "description"], &rows, 80);
-        assert_eq!(text_of(&wide[1]), "backup  a long description");
+        assert_eq!(plain_text(&wide[1]), "backup  a long description");
         let narrow = table(&["task", "description"], &rows, 12);
-        assert_eq!(text_of(&narrow[0]), "task");
-        assert_eq!(text_of(&narrow[1]), "backup");
+        assert_eq!(plain_text(&narrow[0]), "task");
+        assert_eq!(plain_text(&narrow[1]), "backup");
         // Cells are cleaned.
         let rows = vec![vec!["a\u{1b}b\nc".to_owned()]];
-        assert_eq!(text_of(&table(&["x"], &rows, 80)[1]), "ab↵c");
+        assert_eq!(plain_text(&table(&["x"], &rows, 80)[1]), "ab↵c");
     }
 }

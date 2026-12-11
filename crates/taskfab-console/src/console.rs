@@ -4,6 +4,7 @@ use std::fmt;
 use std::future::pending;
 use std::io;
 use std::path::PathBuf;
+use std::sync::atomic::AtomicU8;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
@@ -28,7 +29,7 @@ use tokio_stream::StreamExt;
 use crate::command::{self, COMMANDS, Command, SCHEDULE_USAGE};
 use crate::complete::{Complete, Hint, StateSource};
 use crate::display::{self, clean, event_line, log_line, short, status_row};
-use crate::ops::{self, Confirmed, Ctx, Next, Op};
+use crate::ops::{self, Confirmed, Ctx, Known, Next, Op, Output};
 
 /// The grace of `shutdown` without `--drain`.
 const DEFAULT_DRAIN: Duration = Duration::from_secs(30);
@@ -223,13 +224,15 @@ impl Console {
             ctx: Ctx {
                 api,
                 cx,
-                out: session.writer(),
-                mirror,
+                out: Output::Session(session.writer()),
+                known: Known::Mirror(mirror),
                 zone: TimeZone::try_system().unwrap_or(TimeZone::UTC),
                 following: Arc::new(Mutex::new(None)),
                 reconnect: options.reconnect.clone(),
-                control: session.control(),
+                control: Some(session.control()),
                 secret: Arc::new(Mutex::new(None)),
+                code: Arc::new(AtomicU8::new(0)),
+                connection: options.connection.clone(),
             },
             status: session.status(),
             session,
@@ -250,6 +253,40 @@ impl Console {
         };
         runner.run().await;
     }
+}
+
+/// The lines of `help`, or of `help <topic>`.
+pub(crate) fn help_lines(topic: Option<&str>) -> Result<Vec<Line<'static>>, String> {
+    Ok(match topic {
+        None => COMMANDS
+            .iter()
+            .map(|c| {
+                Line::from(vec![
+                    Span::styled(
+                        format!("{:<10}", c.name),
+                        Style::new().add_modifier(Modifier::BOLD),
+                    ),
+                    Span::raw(c.text),
+                ])
+            })
+            .collect(),
+        Some("schedule") => SCHEDULE_USAGE.iter().map(|u| Line::raw(*u)).collect(),
+        Some(name) => match COMMANDS.iter().find(|c| c.name == name) {
+            Some(c) => vec![Line::raw(c.usage), Line::raw(format!("  {}", c.text))],
+            None => return Err(format!("unknown command {name:?}")),
+        },
+    })
+}
+
+/// The grace of `shutdown [--drain d]`, and its mode.
+pub(crate) fn shutdown_mode(drain: Option<Duration>) -> (Duration, ShutdownMode) {
+    let grace = drain.unwrap_or(DEFAULT_DRAIN);
+    let mode = if grace.is_zero() {
+        ShutdownMode::Now
+    } else {
+        ShutdownMode::Drain { grace }
+    };
+    (grace, mode)
 }
 
 /// One step of the loop.
@@ -302,7 +339,7 @@ async fn next_done(busy: &mut Option<Op>) -> Next {
 
 impl Runner {
     fn state(&self) -> Arc<MirrorState> {
-        self.ctx.mirror.state()
+        self.ctx.state()
     }
 
     async fn run(mut self) {
@@ -353,7 +390,10 @@ impl Runner {
     /// Writes an event line without ever waiting for the terminal: when it lags, lines are
     /// dropped and counted, and the count is printed as soon as it can be.
     fn emit(&mut self, line: Line<'static>) {
-        let mut out = self.ctx.out.clone();
+        let Output::Session(out) = &self.ctx.out else {
+            return;
+        };
+        let mut out = out.clone();
         if self.dropped > 0 {
             let summary = Line::styled(
                 format!("… {} events not shown", self.dropped),
@@ -603,20 +643,9 @@ impl Runner {
             }
         };
         let state = self.state();
-        if let (Some(role), Some(info)) = (command.role(), &state.info)
-            && !role.granted_by(&info.caller.roles)
-        {
-            let name = line.split_whitespace().next().unwrap_or_default();
-            self.ctx.error(format!(
-                "not allowed: {name} needs the role {}, and {} has {}",
-                role.name(),
-                clean(&info.caller.identity),
-                if info.caller.roles.is_empty() {
-                    "none".to_owned()
-                } else {
-                    clean(&info.caller.roles.join(", "))
-                }
-            ));
+        let name = line.split_whitespace().next().unwrap_or_default();
+        if let Some(refusal) = ops::forbidden(&command, name, &state) {
+            self.ctx.error(refusal);
             return None;
         }
         if !self.holds_secret(&command) {
@@ -674,12 +703,7 @@ impl Runner {
                     .info
                     .as_ref()
                     .map_or_else(|| "taskfab".to_owned(), |i| clean(&i.name));
-                let grace = drain.unwrap_or(DEFAULT_DRAIN);
-                let mode = if grace.is_zero() {
-                    ShutdownMode::Now
-                } else {
-                    ShutdownMode::Drain { grace }
-                };
+                let (grace, mode) = shutdown_mode(drain);
                 self.ask(
                     format!(
                         "shut down the engine {name} (drain {})? [y/N] ",
@@ -707,29 +731,10 @@ impl Runner {
     }
 
     fn help(&self, topic: Option<&str>) {
-        let lines = match topic {
-            None => COMMANDS
-                .iter()
-                .map(|c| {
-                    Line::from(vec![
-                        Span::styled(
-                            format!("{:<10}", c.name),
-                            Style::new().add_modifier(Modifier::BOLD),
-                        ),
-                        Span::raw(c.text),
-                    ])
-                })
-                .collect(),
-            Some("schedule") => SCHEDULE_USAGE.iter().map(|u| Line::raw(*u)).collect(),
-            Some(name) => match COMMANDS.iter().find(|c| c.name == name) {
-                Some(c) => vec![Line::raw(c.usage), Line::raw(format!("  {}", c.text))],
-                None => {
-                    self.ctx.error(format!("unknown command {name:?}"));
-                    return;
-                }
-            },
-        };
-        self.ctx.lines(lines);
+        match help_lines(topic) {
+            Ok(lines) => self.ctx.lines(lines),
+            Err(e) => self.ctx.error(e),
+        }
     }
 
     fn filter(

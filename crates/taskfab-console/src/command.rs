@@ -419,7 +419,11 @@ fn usage_of(name: &str) -> &'static str {
 
 /// Parses a command line.
 pub(crate) fn parse(line: &str) -> Result<Option<Command>, String> {
-    let words = args::split(line)?;
+    parse_words(&args::split(line)?)
+}
+
+/// A command from words already split, as a shell gives them in one-shot mode.
+pub(crate) fn parse_words(words: &[String]) -> Result<Option<Command>, String> {
     let Some((name, rest)) = words.split_first() else {
         return Ok(None);
     };

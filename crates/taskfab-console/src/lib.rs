@@ -21,10 +21,12 @@ mod command;
 mod complete;
 mod console;
 mod display;
+mod oneshot;
 mod ops;
 mod params;
 mod plain;
 
 pub use console::{Console, ConsoleError, ConsoleOptions, Reconnect};
+pub use oneshot::{CommandOptions, CommandOutput};
 pub use plain::{PlainError, PlainFormat, PlainOptions};
 pub use taskfab_mirror::{ConnectionError, ConnectionErrorKind, ConnectionState};

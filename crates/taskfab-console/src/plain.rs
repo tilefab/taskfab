@@ -188,6 +188,18 @@ impl ErrorRecord {
         }
     }
 
+    /// An error that is not the engine's: `usage`, `lost`…
+    pub(crate) fn named(code: &'static str, message: String) -> Self {
+        Self {
+            v: JSONL_VERSION,
+            kind: "error",
+            time: Timestamp::now(),
+            code,
+            message,
+            connection: None,
+        }
+    }
+
     pub(crate) fn connection(error: &ConnectionError) -> Self {
         Self {
             v: JSONL_VERSION,
